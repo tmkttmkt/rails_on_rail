@@ -1,3 +1,6 @@
+import { getRuntimeFormation } from "./fleet";
+import { validateOperationSystem } from "./serviceMembership";
+import { getResolvedRoute, resolveStop, resolveRunRoute } from "./stopPosition";
 import type { MapState } from "./model";
 import {
   computeRouteLegs,
@@ -145,13 +148,14 @@ export function inspectOperationCreation(
     calendar: ServiceCalendar;
     stopTimes: OperationStopTime[];
     lineAssignments?: OperationLineAssignment[];
+    serviceSystemId?: string;
   }
 ): InspectionResult {
   const errors: InspectionIssue[] = [];
   const warnings: InspectionIssue[] = [];
   const effects: InspectionEffect[] = [];
 
-  const route = state.routes[params.routeId];
+  const route = state.operations[params.routeId];
   if (!route) {
     errors.push({ code: "ERR_ROUTE_NOT_FOUND", message: `指定された経路 (${params.routeId}) が存在しません` });
     return { valid: false, errors, warnings, effects };
@@ -161,6 +165,7 @@ export function inspectOperationCreation(
     validateServiceCalendar(params.calendar);
     validateOperationStopTimes(params.stopTimes, route);
     validateOperationLineAssignments(params.lineAssignments, state.lines, state.serviceSystems);
+    validateOperationSystem(state, params.serviceSystemId);
 
     const maxDayOffset = Math.max(...params.stopTimes.map((st) => st.dayOffset));
     const firstStop = params.stopTimes[0];
@@ -209,10 +214,10 @@ export function inspectVehicleDutyCreation(
   const effects: InspectionEffect[] = [];
 
   try {
-    validateDutyContinuity(params.assignments, state.operations, state.routes);
+    validateDutyContinuity(params.assignments, state.operations, state);
 
     if (params.defaultFormationId) {
-      const formation = state.fleet.formations.find((f) => f.id === params.defaultFormationId);
+      const formation = getRuntimeFormation(state.fleet, params.defaultFormationId);
       if (!formation) {
         errors.push({ code: "ERR_FORMATION_NOT_FOUND", message: `指定された編成 (${params.defaultFormationId}) が存在しません` });
       }
@@ -274,17 +279,17 @@ export function inspectExecutionEligibility(
     return { valid: false, errors, warnings, effects };
   }
 
-  if (!op.routeId) {
+  if ((getResolvedRoute(state,op.id)?.stops.length ?? 0) < 2 || op.status !== "active") {
     errors.push({ code: "ERR_OPERATION_INCOMPLETE", message: "運行に経路が設定されていません" });
     return { valid: false, errors, warnings, effects };
   }
-  const route = state.routes[op.routeId];
+  const route = state.operations[op.id];
   if (!route) {
-    errors.push({ code: "ERR_ROUTE_NOT_FOUND", message: `運行の参照経路 (${op.routeId}) が存在しません` });
+    errors.push({ code: "ERR_ROUTE_NOT_FOUND", message: `運行の参照経路 (${op.id}) が存在しません` });
     return { valid: false, errors, warnings, effects };
   }
 
-  const formation = state.fleet.formations.find((f) => f.id === params.formationId);
+  const formation = getRuntimeFormation(state.fleet, params.formationId);
   if (!formation) {
     errors.push({ code: "ERR_FORMATION_NOT_FOUND", message: `指定された編成 (${params.formationId}) が存在しません` });
     return { valid: false, errors, warnings, effects };
@@ -295,7 +300,7 @@ export function inspectExecutionEligibility(
     errors.push({ code: "ERR_FORMATION_NOT_PLACED", message: "編成が駅に配置されていません" });
   } else {
     eligibility.formationPlaced = true;
-    const startStop = route.stops[0];
+    const startStop = resolveStop(state, route.stops[0]);
 
     if (placement.stationId === startStop.stationId) {
       eligibility.stationMatched = true;
@@ -339,8 +344,10 @@ export function inspectExecutionEligibility(
     errors.push({ code: "ERR_FORMATION_ALREADY_ASSIGNED", message: "対象編成は既に別の運行で予約・運行中です" });
   }
 
+  try { resolveRunRoute(state, route, formation.id, op.id); }
+  catch (error) { errors.push({ code: "ERR_STOP_POSITION", message: error instanceof Error ? error.message : String(error) }); }
   const valid =
-    eligibility.formationPlaced &&
+    errors.length === 0 && eligibility.formationPlaced &&
     eligibility.stationMatched &&
     eligibility.trackMatched &&
     eligibility.orientationMatched &&

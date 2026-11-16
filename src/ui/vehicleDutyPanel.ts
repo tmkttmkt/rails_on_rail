@@ -1,3 +1,5 @@
+import { getAssignableFormations, getRuntimeFormation } from "../simulation/fleet";
+import { getResolvedRoute } from "../simulation/stopPosition";
 import type { MapState } from "../simulation/model";
 import { getOperations, getVehicleDuties } from "../simulation/selectors";
 import { getVehicleDutyPreflightInspection } from "./uiHelpers";
@@ -32,7 +34,7 @@ export function renderVehicleDutyLeftPanel(
   const dutyCardsHtml = duties
     .map((duty) => {
       const isActive = duty.id === uiState.selectedDutyId ? "active" : "";
-      const formation = duty.defaultFormationId ? state.fleet.formations.find((f) => f.id === duty.defaultFormationId) : undefined;
+      const formation = duty.defaultFormationId ? getRuntimeFormation(state.fleet, duty.defaultFormationId) : undefined;
       const maxDay = Math.max(...duty.assignments.map((a) => a.serviceDayOffset), 0);
 
       return `
@@ -75,8 +77,8 @@ export function renderVehicleDutyRightPanel(
     const editingDuty = uiState.editingDutyId ? state.vehicleDuties[uiState.editingDutyId] : undefined;
 
     const assignments = uiState.draftAssignments;
-    const operations = getOperations(state).filter((op) => Boolean(op.routeId && state.routes[op.routeId]));
-    const formations = state.fleet.formations;
+    const operations = getOperations(state).filter((op) => (getResolvedRoute(state,op.id)?.stops.length ?? 0) >= 2);
+    const formations = getAssignableFormations(state.fleet);
 
     // Preflight inspection
     let preflightHtml = "";
@@ -111,7 +113,7 @@ export function renderVehicleDutyRightPanel(
     const assignmentRowsHtml = assignments
       .map((a, idx) => {
         const op = state.operations[a.operationId];
-        const route = op?.routeId ? state.routes[op.routeId] : undefined;
+        const route = op?.id ? state.operations[op.id] : undefined;
         const startStop = route?.stops[0];
         const endStop = route?.stops.at(-1);
 
@@ -126,7 +128,7 @@ export function renderVehicleDutyRightPanel(
               </div>
             </div>
             <div style="display: flex; justify-content: space-between; align-items: center; color: #9ca3af; font-size: 10px;">
-              <span>区間: ${startStop?.stationId || "?"} (${startStop?.trackId || "?"}) → ${endStop?.stationId || "?"} (${endStop?.trackId || "?"})</span>
+              <span>区間: ${startStop?.sectionId || "?"} (${startStop?.sectionId || "?"}) → ${endStop?.sectionId || "?"} (${endStop?.sectionId || "?"})</span>
               <div style="display: flex; align-items: center; gap: 4px;">
                 <span>日次:</span>
                 <input type="number" min="0" max="10" class="duty-service-day-input" data-index="${idx}" value="${a.serviceDayOffset}" style="width: 38px; font-size: 10px; padding: 1px 3px;" />
@@ -139,7 +141,7 @@ export function renderVehicleDutyRightPanel(
       .join("");
 
     const opAddOptionsHtml = operations
-      .map((op) => `<option value="${op.id}">${op.name} (${op.routeId ? state.routes[op.routeId]?.name || op.routeId : "経路未設定"})</option>`)
+      .map((op) => `<option value="${op.id}">${op.name} (${op.id ? state.operations[op.id]?.name || op.id : "経路未設定"})</option>`)
       .join("");
 
     return `
@@ -193,7 +195,7 @@ export function renderVehicleDutyRightPanel(
 
   const currentDate = uiState.executionDateInput || formatServiceDateUtc(state.clock.currentTimeMs);
   const effectiveFormationId = getEffectiveFormationForDutyDate(state, selectedDuty.id, currentDate);
-  const effectiveFormation = effectiveFormationId ? state.fleet.formations.find((f) => f.id === effectiveFormationId) : undefined;
+  const effectiveFormation = effectiveFormationId ? getRuntimeFormation(state.fleet, effectiveFormationId) : undefined;
   const isCustomReplacement = effectiveFormationId !== selectedDuty.defaultFormationId;
 
   const formationOptionsHtml = [
@@ -204,7 +206,7 @@ export function renderVehicleDutyRightPanel(
   const assignmentsListHtml = selectedDuty.assignments
     .map((a) => {
       const op = state.operations[a.operationId];
-      const route = op?.routeId ? state.routes[op.routeId] : undefined;
+      const route = op?.id ? state.operations[op.id] : undefined;
       return `
         <tr style="border-bottom: 1px solid rgba(255,255,255,0.05); font-size: 11px;">
           <td style="padding: 4px;">${a.sequence}</td>

@@ -9,7 +9,7 @@ run({ type: "track.create", kind: "side", geometry: "straight", points: [{ x: 0,
 // 300m地点に12番分岐器を設置
 run({ type: "turnout.create", trackId: "track-1", position: { x: 300, y: 0 }, typeId: "turnout-no12", side: "right" });
 // 線路全体を車両基地にする（取り込みがやっているのと同じ）
-run({ type: "station.createRange", kind: "depot", name: "試験車両基地", trackId: "track-1",
+run({ type: "station.createRange", role: "workshop", name: "試験車両基地", trackId: "track-1",
       startPosition: { x: 5, y: 0 }, endPosition: { x: 595, y: 0 }, includeTrackGroup: false });
 run({ type: "fleet.formation-template.acquire", templateId: "test-single-locomotive" });
 

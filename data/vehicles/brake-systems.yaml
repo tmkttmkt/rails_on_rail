@@ -2,6 +2,10 @@ formatVersion: 1
 catalog: vehicle-brake-systems
 
 items:
+  - id: electric-command
+    name: 電気指令式ブレーキ
+    brakeType: continuous
+
   - id: vacuum-automatic
     name: 自動真空ブレーキ
     status: draft

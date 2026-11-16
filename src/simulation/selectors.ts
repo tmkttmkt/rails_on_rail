@@ -1,3 +1,4 @@
+import { resolveStop, resolveRoute, type ResolvedRoute } from "./stopPosition";
 import type {
   Line,
   MapState,
@@ -9,19 +10,14 @@ import type {
   VehicleDuty,
 } from "./model";
 
-export function getLines(state: MapState): (Line & { servicePatternIds?: string[] })[] {
+export function getLines(state: MapState): (Line & { serviceSystemIds: string[] })[] {
   return Object.values(state.lines || {})
     .sort((a, b) => a.displayOrder - b.displayOrder || a.id.localeCompare(b.id))
     .map((l) => ({
       ...l,
-      servicePatternIds: Object.values(state.serviceSystems || {})
-        .filter((s) => s.lineId === l.id)
-        .map((s) => s.id)
-        .concat(
-          Object.values(state.servicePatterns || {})
-            .filter((sp: any) => sp.lineIds?.includes(l.id))
-            .map((sp: any) => sp.id)
-        ),
+      serviceSystemIds: Object.values(state.serviceSystems || {})
+        .filter((s) => s.lineIds.includes(l.id))
+        .map((s) => s.id),
     }));
 }
 
@@ -31,33 +27,27 @@ export function getLineById(state: MapState, lineId: string): Line | undefined {
 
 export function getServiceSystemsByLine(state: MapState, lineId: string): ServiceSystem[] {
   return Object.values(state.serviceSystems || {})
-    .filter((s) => s.lineId === lineId)
+    .filter((s) => s.lineIds.includes(lineId))
     .sort((a, b) => a.displayOrder - b.displayOrder || a.id.localeCompare(b.id));
-}
-
-export function getServicePatternsByLine(state: MapState, lineId: string): any[] {
-  const systems = getServiceSystemsByLine(state, lineId);
-  const patterns = Object.values(state.servicePatterns || {}).filter((sp: any) => sp.lineIds?.includes(lineId));
-  return [...systems, ...patterns];
 }
 
 export function getServiceSystemById(state: MapState, sysId: string): ServiceSystem | undefined {
   return state.serviceSystems?.[sysId];
 }
 
-export function getRoutes(state: MapState): (Route & { stationIds?: string[] })[] {
-  return Object.values(state.routes || {}).map((r) => ({
-    ...r,
-    stationIds: r.stops?.map((s) => s.stationId) || (r as any).stationIds || [],
+export function getRoutes(state: MapState): (ResolvedRoute & { stationIds?: string[] })[] {
+  return Object.values(state.operations || {}).map((r) => ({
+    ...resolveRoute(state, r),
+    stationIds: r.stops?.map((s) => resolveStop(state, s).stationId) || (r as any).stationIds || [],
   }));
 }
 
-export function getRouteById(state: MapState, routeId: string): (Route & { stationIds?: string[] }) | undefined {
-  const r = state.routes?.[routeId];
+export function getRouteById(state: MapState, routeId: string): (ResolvedRoute & { stationIds?: string[] }) | undefined {
+  const r = state.operations?.[routeId];
   if (!r) return undefined;
   return {
-    ...r,
-    stationIds: r.stops?.map((s) => s.stationId) || (r as any).stationIds || [],
+    ...resolveRoute(state, r),
+    stationIds: r.stops?.map((s) => resolveStop(state, s).stationId) || (r as any).stationIds || [],
   };
 }
 
@@ -70,24 +60,24 @@ export function getOperationById(state: MapState, operationId: string): Operatio
 }
 
 export function getOperationsByRoute(state: MapState, routeId: string): Operation[] {
-  return Object.values(state.operations || {}).filter((op) => op.routeId === routeId);
+  return Object.values(state.operations || {}).filter((op) => op.id === routeId);
 }
 
 export function getOperationsByLine(state: MapState, lineId: string): Operation[] {
   return Object.values(state.operations || {}).filter((op) =>
-    op.lineAssignments?.some((a) => a.lineId === lineId)
+    !!op.serviceSystemId && state.serviceSystems[op.serviceSystemId]?.lineIds.includes(lineId)
   );
 }
 
 export function getOperationsByServiceSystem(state: MapState, serviceSystemId: string): Operation[] {
   return Object.values(state.operations || {}).filter((op) =>
-    op.lineAssignments?.some((a) => a.serviceSystemId === serviceSystemId)
+    op.serviceSystemId === serviceSystemId
   );
 }
 
 export function getUnassignedOperations(state: MapState): Operation[] {
   return Object.values(state.operations || {}).filter((op) =>
-    !op.lineAssignments || op.lineAssignments.length === 0
+    !op.serviceSystemId
   );
 }
 
@@ -103,9 +93,9 @@ export function getEligibleRoutesForPlacement(state: MapState, placementId: stri
   const placement = state.vehiclePlacements.find((p) => p.id === placementId || p.formationId === placementId);
   if (!placement) return [];
 
-  return Object.values(state.routes || {}).filter((route) => {
+  return Object.values(state.operations || {}).filter((route) => {
     if (!route.stops || route.stops.length === 0) return false;
-    const startStop = route.stops[0];
+    const startStop = resolveStop(state, route.stops[0]);
     if (startStop.stationId !== placement.stationId) return false;
     if (startStop.trackId !== placement.trackId) return false;
 
@@ -119,7 +109,7 @@ export function getEligibleRoutesForPlacement(state: MapState, placementId: stri
 export function getIneligibleRouteReasons(state: MapState, placementId: string, routeId: string): string[] {
   const placement = state.vehiclePlacements.find((p) => p.id === placementId || p.formationId === placementId);
   if (!placement) return ["指定された編成配置が存在しません。"];
-  const route = state.routes?.[routeId];
+  const route = state.operations?.[routeId];
   if (!route) return ["指定された経路が存在しません。"];
 
   const reasons: string[] = [];
@@ -127,7 +117,7 @@ export function getIneligibleRouteReasons(state: MapState, placementId: string, 
     reasons.push("経路に停車駅が定義されていません。");
     return reasons;
   }
-  const startStop = route.stops[0];
+  const startStop = resolveStop(state, route.stops[0]);
   if (startStop.stationId !== placement.stationId) {
     reasons.push(`配置駅と経路始発駅（${startStop.stationId}）が一致しません。`);
   }
@@ -152,7 +142,6 @@ export const selectors = {
   getLines,
   getLineById,
   getServiceSystemsByLine,
-  getServicePatternsByLine,
   getServiceSystemById,
   getRoutes,
   getRouteById,

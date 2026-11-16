@@ -15,6 +15,9 @@ md_class: operation
 | [`brake-systems.yaml`](brake-systems.yaml) | 編成に貫通するブレーキ方式 |
 | [`locomotives.yaml`](locomotives.yaml) | 他車の牽引を主目的とする機関車 |
 | [`powered-cars.yaml`](powered-cars.yaml) | 自ら旅客・貨物を積載できる動力車 |
+| [`tobu-30000.yaml`](tobu-30000.yaml) | 30000系相当の電車構成車（Tc・M・T） |
+| [`formation-templates.yaml`](formation-templates.yaml) | 取得時の個体列・固定方針・管理編成への分割 |
+| [`purchase-catalog.yaml`](purchase-catalog.yaml) | 販売商品・ゲーム用価格・初期購入資金 |
 | [`coaches.yaml`](coaches.yaml) | 客車 |
 | [`wagons.yaml`](wagons.yaml) | 貨車 |
 
@@ -31,6 +34,8 @@ md_class: operation
 ```
 
 ## 軸と重量
+
+任意の`performance`に最高速度、加速度、常用・非常減速度を保持できる。全構成車に定義がある場合に簡易加減速を使用する。`massT`は参考の自重であり、現在の簡易走行は重量・軸重から牽引力を計算しない。[30000系の仕様](../../docs/features/tobu-30000.md)を参照。
 
 軸重計算の正本は`runningGear.axleGroups`とする。同じ性質の軸をグループ化し、空車時と最大積載時の1軸当たり荷重を持つ。現在軸重は積載率に応じて直線補間する。
 

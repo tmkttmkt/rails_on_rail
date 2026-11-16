@@ -26,9 +26,43 @@ function project(parts: ReturnType<typeof segments>, point: Point) {
   }
   return best;
 }
+/**
+ * 同一事業者の別表記。OSMでは駅ノードが登記名、ホームwayが通称や英語名のことがある。
+ * 例: 桜田門・辰巳のホームは`東京メトロ`、銀座一丁目は`Tokyo Metro`、駅ノードは`東京地下鉄`。
+ * ここに置くのは「同じ会社の別の呼び方」という事実だけで、事業者の推定はしない。
+ * 別会社をまとめたり、欠損を埋めたりはしない。
+ */
+const OPERATOR_ALIASES: readonly (readonly string[])[] = [
+  ["東京地下鉄", "東京メトロ", "Tokyo Metro", "Tokyo Metro Co., Ltd.", "東京地下鉄株式会社"],
+  ["東京都交通局", "都営地下鉄", "Toei", "Toei Subway", "Tokyo Metropolitan Bureau of Transportation"],
+  ["東武鉄道", "Tobu", "Tobu Railway", "東武鉄道株式会社"],
+  ["東日本旅客鉄道", "JR東日本", "JR East", "East Japan Railway Company"],
+  ["西武鉄道", "Seibu", "Seibu Railway"],
+];
+const CANONICAL_OPERATOR = new Map<string, string>(
+  OPERATOR_ALIASES.flatMap((group) => group.map((name) => [name.normalize("NFKC").toLowerCase(), group[0]])),
+);
+/**
+ * 表記の一部しかないタグも、既知の事業者名に一意に対応するときだけ同じ会社と見なす。
+ * 例: 桜田門・月島のホームは`東京メト`（`東京メトロ`の打ち間違い）である。
+ * `東京`や`Tokyo`のように複数の会社名の一部になる断片は、曖昧なのでそのまま扱う。
+ */
+const MINIMUM_FRAGMENT = 3;
+function canonicalOperator(value: string): string {
+  const key = value.normalize("NFKC").trim();
+  const exact = CANONICAL_OPERATOR.get(key.toLowerCase()) ?? null;
+  if (exact) return exact;
+  if (key.length < MINIMUM_FRAGMENT) return key;
+  const lower = key.toLowerCase();
+  const groups = new Set(OPERATOR_ALIASES.filter((group) => group.some((name) => {
+    const candidate = name.normalize("NFKC").toLowerCase();
+    return candidate.startsWith(lower) || lower.startsWith(candidate);
+  })).map((group) => group[0]));
+  return groups.size === 1 ? [...groups][0] : key;
+}
 function compatible(a: string | undefined, b: string | undefined): boolean {
   if (!a || !b) return false; // 事業者不明を一致と推定しない。
-  const values = (v: string) => v.split(";").map((s) => s.normalize("NFKC").trim()).filter(Boolean);
+  const values = (v: string) => v.split(";").map((s) => canonicalOperator(s)).filter(Boolean);
   return values(a).some((v) => values(b).includes(v));
 }
 function inside(point: Point, polygon: Point[]): boolean {

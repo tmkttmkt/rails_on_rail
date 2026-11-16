@@ -1,6 +1,7 @@
+import { validateSystemLines } from "./serviceMembership";
 import type { MapState } from "./model";
 import { getServiceSystemDisplayColor, type Line, type ServiceSystem } from "./serviceModel";
-import { assertLineCanBeDeleted, assertServicePatternCanBeDeleted } from "./guards";
+import { assertLineCanBeDeleted, assertServiceSystemCanBeDeleted } from "./guards";
 
 export function validateLine(line: Line): void {
   if (!line || typeof line !== "object") throw new Error("路線データが不正です");
@@ -14,9 +15,7 @@ export function validateLine(line: Line): void {
 export function validateServiceSystem(system: ServiceSystem, lines: Record<string, Line>): void {
   if (!system || typeof system !== "object") throw new Error("系統データが不正です");
   if (!system.id || typeof system.id !== "string") throw new Error("系統IDが不正です");
-  if (!system.lineId || !lines[system.lineId]) {
-    throw new Error(`ERR_LINE_NOT_FOUND: 所属路線 (${system.lineId}) が存在しません`);
-  }
+  validateSystemLines(system.lineIds, lines);
   const name = (system.name ?? "").trim();
   if (name.length < 1 || name.length > 80) throw new Error("系統名は1〜80文字で指定してください");
   if (!Number.isFinite(system.displayOrder)) throw new Error("表示順は有限数で指定してください");
@@ -94,7 +93,8 @@ export function createServiceSystem(
   state: MapState,
   payload: {
     id?: string;
-    lineId: string;
+    lineId?: string;
+    lineIds?: string[];
     name: string;
     shortName?: string;
     color?: string;
@@ -102,9 +102,8 @@ export function createServiceSystem(
     displayOrder?: number;
   }
 ): { state: MapState; serviceSystem: ServiceSystem } {
-  const line = state.lines[payload.lineId];
-  if (!line) throw new Error(`ERR_LINE_NOT_FOUND: 所属路線 (${payload.lineId}) が存在しません`);
-
+  const lineIds = payload.lineIds ?? (payload.lineId ? [payload.lineId] : []);
+  validateSystemLines(lineIds, state.lines);
   const name = payload.name.trim();
   if (!name) throw new Error("系統名を入力してください");
 
@@ -113,12 +112,12 @@ export function createServiceSystem(
 
   const displayOrder =
     payload.displayOrder ??
-    Object.values(state.serviceSystems || {}).filter((s) => s.lineId === payload.lineId).length + 1;
+    Object.values(state.serviceSystems || {}).filter((s) => s.lineIds.some(id => lineIds.includes(id))).length + 1;
   const now = state.clock.currentTimeMs;
 
   const serviceSystem: ServiceSystem = {
     id,
-    lineId: payload.lineId,
+    lineIds: [...lineIds],
     name,
     shortName: payload.shortName?.trim() || undefined,
     color: payload.color?.trim() || undefined,
@@ -137,6 +136,7 @@ export function updateServiceSystem(
   state: MapState,
   payload: {
     id: string;
+    lineIds?: string[];
     name?: string;
     shortName?: string;
     color?: string;
@@ -152,6 +152,7 @@ export function updateServiceSystem(
     if (!name) throw new Error("系統名を空にすることはできません");
     system.name = name;
   }
+  if (payload.lineIds !== undefined) { validateSystemLines(payload.lineIds, state.lines); system.lineIds = [...payload.lineIds]; }
   if (payload.shortName !== undefined) {
     system.shortName = payload.shortName.trim() || undefined;
   }
@@ -175,7 +176,7 @@ export function deleteServiceSystem(state: MapState, systemId: string): { state:
   const system = state.serviceSystems[systemId];
   if (!system) throw new Error(`ERR_SERVICE_SYSTEM_NOT_FOUND: 指定された系統 (${systemId}) が見つかりません`);
 
-  assertServicePatternCanBeDeleted(state, systemId);
+  assertServiceSystemCanBeDeleted(state, systemId);
 
   delete state.serviceSystems[systemId];
   return { state };

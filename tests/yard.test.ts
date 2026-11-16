@@ -32,8 +32,9 @@ describe("操車・入換", () => {
     state = run(state, { type: "simulation.tick", elapsedSeconds: 100 });
     state = run(state, { type: "yard.couple", cutId: "one", otherCutId: "two" });
     expect(yardVehicleIds(state, state.yard!.cuts[0])).toEqual(["one", "wagon"]);
-    expect(state.fleet.formations.find((f) => f.id === "two")).toBeUndefined();
-    expect(state.fleet.formations.find((f) => f.id === "one")!.vehicles.map((v) => v.vehicleId)).toEqual(["wagon", "one"]);
+    expect(state.fleet.formations.find((f) => f.id === "two")!.vehicles.map(v=>v.vehicleId)).toEqual(["wagon"]);
+    expect(state.fleet.formations.find((f) => f.id === "one")!.vehicles.map((v) => v.vehicleId)).toEqual(["one"]);
+    expect(state.yard!.cuts[0].vehicles!.map(v=>v.vehicleId)).toEqual(["wagon","one"]);
     expect(cutLength(state, state.yard!.cuts[0])).toBe(28);
     expect(state.yard!.cuts[0].spans).toEqual([{ trackId: "track-1", fromM: 72, toM: 100 }]);
     state = run(state, { type: "yard.split", cutId: "one", rearCount: 1, newCutId: "loco" });

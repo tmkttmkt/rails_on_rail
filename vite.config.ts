@@ -1,5 +1,5 @@
 import { defineConfig } from "vite";
-import type { Plugin } from "vite";
+import type { Connect, Plugin } from "vite";
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
@@ -48,9 +48,10 @@ function readBody(req: NodeJS.ReadableStream): Promise<string> {
 }
 
 function aiIntegrationPlugin(): Plugin {
-  return {
-    name: "save-json-api",
-    configureServer(server) {
+  // 開発サーバーとプレビューの両方へ同じAPIを付ける。
+  // プレビューに無いと /api/server-saves がSPAのindex.htmlを返し、
+  // 画面側は「Unexpected token '<'」で失敗する。
+  const attach = (server: { middlewares: Connect.Server }) => {
       const savesDir = path.resolve(process.cwd(), "saves");
       const indexPath = path.join(savesDir, ".save-index.json");
       fs.mkdirSync(savesDir, { recursive: true });
@@ -178,7 +179,11 @@ function aiIntegrationPlugin(): Plugin {
 
         next();
       });
-    },
+  };
+  return {
+    name: "save-json-api",
+    configureServer(server) { attach(server); },
+    configurePreviewServer(server) { attach(server); },
   };
 }
 

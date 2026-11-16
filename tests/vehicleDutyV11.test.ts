@@ -13,7 +13,7 @@ function setupDutyTestEnvironment() {
   let state: any = createInitialState();
   state.lines = {};
   state.serviceSystems = {};
-  state.routes = {};
+  state.operations = {};
   state.operations = {};
   state.vehicleDuties = {};
   state.vehicleDutyExecutions = {};

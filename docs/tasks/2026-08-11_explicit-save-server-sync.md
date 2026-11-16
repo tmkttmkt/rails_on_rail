@@ -65,3 +65,13 @@ epic: epic-phase-minus-one
 - 開発者ツールのNetworkで、通常プレイ中にはAPI通信が発生せず、上部のセーブボタンを押したときだけ一覧取得が発生することを確認する。
 - 新規保存、上書き、JSON取込時にだけ`POST /api/server-saves`が発生することを確認する。
 - JSONを任意のAPIへ試し送りする機能は、送信先、認証情報、レスポンス表示方法を定義して後続Taskとする。
+
+## 追記 2026-11-16 プレビューでもセーブAPIを提供する
+
+ユーザー報告「サーバーのセーブを取得できません: Unexpected token '<', "<!doctype "... is not valid JSON」。
+
+原因は配信経路だった。画面は`vite preview`（ポート5174、前日起動）で開かれており、[プラグイン](../../vite.config.ts)は`configureServer`にしか middleware を付けていなかったため、`/api/server-saves`がSPAのindex.htmlを返していた。開発サーバー（5173）と同じ構成で起動した5179では正常にJSONを返すことを確認してから切り分けた。
+
+middleware を関数へ出し、`configureServer`と`configurePreviewServer`の両方へ付けた。プレビューでも`/api/server-saves`がJSONを返すことを確認した（ビルド後のプレビューで`Content-Type: application/json`）。
+
+なお`vite preview`は`dist`を配信するため、画面の変更は`npm run build`を通すまで反映されない。開発中は`npm run dev`で見る。

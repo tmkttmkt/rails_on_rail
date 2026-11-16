@@ -13,6 +13,8 @@ relations:
 
 # Design: 転てつ器モデル
 
+> 2026-11-14更新: 独立した `Turnout` と `turnouts` を持つ構造は廃止した。現在の設計は[接続点の種類](junction-kinds.md)、仕様は[接続点・継目・分岐器](../features/junctions.md)を参照する。以下は旧モデル導入時の設計経緯である。
+
 ## 背景
 
 現行モデルに転てつ器の実体はない。分岐は「3本の線路が1つの`TrackJunction`で

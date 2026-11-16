@@ -1,7 +1,9 @@
+import { resolveStop } from "../src/simulation/stopPosition";
+import { yardPoint } from "../src/simulation/yard";
 import fs from "node:fs";
 import path from "node:path";
 import { parseSaveFile, serializeSaveFile } from "../src/simulation/persistence";
-import { projectStationOnTrack, restoreStationStopPoint } from "../src/simulation/stationImportRange";
+import { projectStationOnTrack, restoreStationSection } from "../src/simulation/stationImportRange";
 import type { Point } from "../src/simulation/model";
 
 const [savePath, tracksPath, stationsPath, flag] = process.argv.slice(2);
@@ -21,21 +23,21 @@ const stationNodes = (JSON.parse(fs.readFileSync(stationsPath, "utf8")).elements
   .filter((n) => n.type === "node" && Number.isFinite(n.lat) && Number.isFinite(n.lon) && n.tags?.name);
 let changed = 0, restored = 0, removed = 0;
 for (const station of state.stations) {
-  if (station.kind !== "station") continue;
-  const pointsToRepair = [...station.stopPoints];
+  if (station.role !== "platform") continue;
+  const pointsToRepair = [...station.sections];
   // 前回は元OSMの所在が不明だったため削除した2範囲も、原座標が得られた今回は復元する。
   const previousBackup = `${file}.before-bekasovo-i.bak`;
-  if (station.name === "Бекасово I" && station.stopPoints.length === 7 && fs.existsSync(previousBackup)) {
+  if (station.name === "Бекасово I" && station.sections.length === 7 && fs.existsSync(previousBackup)) {
     const previous = parseSaveFile(fs.readFileSync(previousBackup, "utf8")).state.stations.find((s) => s.id === station.id);
-    if (previous?.stopPoints.length === 9) {
-      pointsToRepair.push(...previous.stopPoints.filter((p) => !station.stopPoints.some((current) => current.trackId === p.trackId)
-        && Math.abs(p.endDistanceM - p.startDistanceM - 2) < 0.02));
+    if (previous?.sections.length === 9) {
+      pointsToRepair.push(...previous.sections.filter((p) => !station.sections.some((current) => current.trackId === p.trackId)
+        && Math.abs(p.endM - p.startM - 2) < 0.02));
     }
   }
-  const bad = pointsToRepair.filter((p) => Math.abs(p.endDistanceM - p.startDistanceM - 2) < 0.02);
+  const bad = pointsToRepair.filter((p) => Math.abs(p.endM - p.startM - 2) < 0.02);
   if (!bad.length) continue;
-  if (state.vehiclePlacements.some((p) => p.stationId === station.id)
-    || Object.values(state.routes).some((r) => r.stops.some((p) => p.stationId === station.id))) throw new Error(`${station.name}: 配置・経路参照あり`);
+  if (state.vehiclePlacements.some((p) => resolveStop(state, p).stationId === station.id)
+    || Object.values(state.operations).some((r) => r.stops.some((p) => resolveStop(state, p).stationId === station.id))) throw new Error(`${station.name}: 配置・経路参照あり`);
   const candidates = stationNodes.filter((n) => n.tags!.name === station.name).map((node) => {
     const point = project(node);
     return { point, distance: Math.min(...state.tracks.map((t) => projectStationOnTrack(t, point).distanceM)) };
@@ -47,22 +49,22 @@ for (const station of state.stations) {
   const target = candidates[0].point;
   const replacements = pointsToRepair.flatMap((p) => {
     if (!bad.includes(p)) return [p];
-    const replacement = restoreStationStopPoint(state, p, target);
+    const replacement = restoreStationSection(state, p, target);
     if (replacement) { restored++; return [replacement]; }
     removed++; return [];
   });
   if (!replacements.length) throw new Error(`${station.name}: 全範囲の復元に失敗`);
   // 元座標と既存正常範囲の整合性で投影・同名駅の選択を検証する。
-  for (const p of station.stopPoints.filter((p) => !bad.includes(p))) {
+  for (const p of station.sections.filter((p) => !bad.includes(p))) {
     const t = state.tracks.find((t) => t.id === p.trackId)!;
     const hit = projectStationOnTrack(t, target);
-    if (hit.distanceM > 150 || hit.alongM < p.startDistanceM - 200 || hit.alongM > p.endDistanceM + 200) throw new Error(`${station.name}: 正常範囲と元座標が不整合`);
+    if (hit.distanceM > 150 || hit.alongM < p.startM - 200 || hit.alongM > p.endM + 200) throw new Error(`${station.name}: 正常範囲と元座標が不整合`);
   }
-  console.log(`${station.name}: ${bad.length}誤範囲 → ${replacements.length}停車地点（元${station.stopPoints.length}）`);
-  station.stopPoints = replacements;
+  console.log(`${station.name}: ${bad.length}誤範囲 → ${replacements.length}停車地点（元${station.sections.length}）`);
+  station.sections = replacements;
   station.position = {
-    x: replacements.reduce((s, p) => s + (p.startPosition.x + p.endPosition.x) / 2, 0) / replacements.length,
-    y: replacements.reduce((s, p) => s + (p.startPosition.y + p.endPosition.y) / 2, 0) / replacements.length,
+    x: replacements.reduce((s, p) => s + (yardPoint(state, p.trackId, p.startM).x + yardPoint(state, p.trackId, p.endM).x) / 2, 0) / replacements.length,
+    y: replacements.reduce((s, p) => s + (yardPoint(state, p.trackId, p.startM).y + yardPoint(state, p.trackId, p.endM).y) / 2, 0) / replacements.length,
   };
   changed++;
 }

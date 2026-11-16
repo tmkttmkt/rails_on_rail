@@ -22,7 +22,7 @@ describe("駅間経路と列車運行", () => {
 
   it("複数の停車駅を順に結ぶ運行経路を作成する", () => {
     const state = executeCommand(createThreeStationLine(), { type: "route.create", name: "A-C線", stationIds: ["station-1", "station-2", "station-3"] }).state;
-    const route = Object.values(state.operationRoutes)[0];
+    const route = Object.values(state.operations)[0];
     expect(route.legs).toHaveLength(2);
     expect(route.totalDistanceM ?? route.lengthM).toBeCloseTo(260);
   });
@@ -44,7 +44,7 @@ describe("駅間経路と列車運行", () => {
 
   it("逆向き経路の走行区間は終点距離が始点距離より小さい", () => {
     const routeState = executeCommand(createThreeStationLine(), { type: "route.create", name: "C-A線", stationIds: ["station-3", "station-1"] }).state;
-    const route = Object.values(routeState.operationRoutes)[0];
+    const route = Object.values(routeState.operations)[0];
     const traversal = route.legs[0].tracks[0];
     expect(traversal.direction).toBe("reversed");
   });

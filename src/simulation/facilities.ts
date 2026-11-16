@@ -1,27 +1,24 @@
-import { assertAreaAllowsStabling } from "./stationAreas";
-import { parse } from "yaml";
-import settingsYaml from "../../data/yard/facility-trial.yaml?raw";
+import { assertPlaceAllowsStabling, mergeRanges } from "./stationPlaces";
+import { facilityTrialConfig as settings } from "../data/facilityTrialConfig";
 import { vehicleCatalog } from "../data/vehicleCatalog";
 import { trackCatalog } from "../data/trackCatalog";
-import { FACILITY_USES, type FacilityUse, type MapState, type Station } from "./model";
+import { type MapState, type Station } from "./model";
 import { getUsableStablingSpans, assertStablingClearOfJunctions } from "./stabling";
 import { createYardFormation } from "./yardFleet";
 import { executeYardCommand, findYardPath, trackLength, yardPoint, spanLength, type YardSpan } from "./yard";
 
-const settings = parse(settingsYaml) as { minimumRangeM: number; platformClearanceM: number; mainlineClearanceM: number; maximumPathM: number; speedKph: number; vehicleDesignId: string };
 export function getFacilityTrialVehicleSpec() {
   const design = vehicleCatalog.getVehicleDesign(settings.vehicleDesignId);
   return { name: design.name, lengthM: design.dimensions!.lengthOverCouplersM!, gaugeMm: design.runningGear!.gaugeMm!, speedKph: settings.speedKph };
 }
 export type FacilityCommand =
   | { type: "facility.registerTrack"; trackId: string; name: string }
-  | { type: "facility.setUse"; stationId: string; use: FacilityUse }
   | { type: "facility.prepareTrial"; stationId: string }
   | { type: "facility.runTrial" }
   | { type: "facility.removeTrial" };
 function facility(state: MapState, id: string): Station {
   const station = state.stations.find((s) => s.id === id);
-  if (!station || station.kind === "station" || station.unresolvedReason) throw new Error("旅客駅ではなく側線施設を選択してください");
+  if (!station || station.role === "platform" || station.unresolvedReason) throw new Error("旅客ホームではなく側線の停車場を選択してください");
   return station;
 }
 export function facilityTrialAtHome(state: MapState): boolean {
@@ -36,24 +33,25 @@ export function registerFacilityTrack(state: MapState, trackId: string, name: st
   if (!track || track.kind !== "side") throw new Error("側線を選択してください");
   name = name.trim(); if (!name || name.length > 60) throw new Error("施設名は1〜60文字です");
   let spans = getUsableStablingSpans(state, track, 0, trackLength(state, trackId));
-  for (const point of state.stations.flatMap((s) => s.stopPoints).filter((p) => p.trackId === trackId)) {
-    spans = spans.flatMap((s) => [{ startM: s.startM, endM: Math.min(s.endM, point.startDistanceM - settings.platformClearanceM) }, { startM: Math.max(s.startM, point.endDistanceM + settings.platformClearanceM), endM: s.endM }].filter((p) => p.endM > p.startM));
+  for (const section of state.stations.flatMap((s) => s.sections).filter((r) => r.trackId === trackId)) {
+    spans = spans.flatMap((s) => [{ startM: s.startM, endM: Math.min(s.endM, section.startM - settings.platformClearanceM) }, { startM: Math.max(s.startM, section.endM + settings.platformClearanceM), endM: s.endM }].filter((p) => p.endM > p.startM));
   }
   spans = spans.filter((s) => s.endM - s.startM >= settings.minimumRangeM);
   if (!spans.length) throw new Error("既存施設・ホーム・分岐支障を除くと登録可能な範囲がありません");
   const id = `station-${state.nextStationId++}`;
-  const stopPoints = spans.map((s, i) => ({ id: `${id}-sp-${i + 1}`, trackId, startDistanceM: s.startM, endDistanceM: s.endM, startPosition: yardPoint(state, trackId, s.startM), endPosition: yardPoint(state, trackId, s.endM), direction: "both" as const }));
   const center = spans.reduce((a, b) => b.endM - b.startM > a.endM - a.startM ? b : a);
-  const station: Station = { id, name, kind: "yard", facilityUse: "unknown", position: yardPoint(state, trackId, (center.startM + center.endM) / 2), stopPoints };
+  const sections = mergeRanges(spans.map((s) => ({ trackId, startM: s.startM, endM: s.endM })))
+    .map((range, index) => ({ id: `${id}-s-${index + 1}`, ...range }));
+  const station: Station = { id, name, role: "unknown", sections, position: yardPoint(state, trackId, (center.startM + center.endM) / 2), basis: "layout" };
   state.stations.push(station); return station;
 }
 /** 既存保存の広すぎる施設範囲も、他施設・旅客ホーム・分岐支障を除いて確認する。 */
 export function getFacilityUsableRanges(state: MapState, station: Station): { trackId: string; startM: number; endM: number }[] {
-  return station.stopPoints.flatMap((point) => {
-    const track = state.tracks.find((t) => t.id === point.trackId)!;
-    let spans = getUsableStablingSpans(state, track, point.startDistanceM, point.endDistanceM);
-    for (const other of state.stations.filter((s) => s.id !== station.id).flatMap((s) => s.stopPoints).filter((p) => p.trackId === track.id)) {
-      spans = spans.flatMap((s) => [{ startM: s.startM, endM: Math.min(s.endM, other.startDistanceM - settings.platformClearanceM) }, { startM: Math.max(s.startM, other.endDistanceM + settings.platformClearanceM), endM: s.endM }].filter((p) => p.endM > p.startM));
+  return station.sections.flatMap((section) => {
+    const track = state.tracks.find((t) => t.id === section.trackId)!;
+    let spans = getUsableStablingSpans(state, track, section.startM, section.endM);
+    for (const other of state.stations.filter((s) => s.id !== station.id).flatMap((s) => s.sections).filter((r) => r.trackId === track.id)) {
+      spans = spans.flatMap((s) => [{ startM: s.startM, endM: Math.min(s.endM, other.startM - settings.platformClearanceM) }, { startM: Math.max(s.startM, other.endM + settings.platformClearanceM), endM: s.endM }].filter((p) => p.endM > p.startM));
     }
     return spans.filter((s) => s.endM - s.startM >= settings.minimumRangeM).map((s) => ({ trackId: track.id, ...s }));
   });
@@ -67,7 +65,7 @@ function assertTrialGauge(state: MapState, ids: string[]): void {
 }
 export function prepareFacilityTrial(state: MapState, stationId: string): void {
   const station = facility(state, stationId);
-  if (!["stabling", "maintenance", "depot"].includes(station.facilityUse ?? "unknown")) throw new Error("留置線・保守用側線・車庫のいずれかに用途を設定してください（引上げ線は留置用にしない）");
+  if (!["stabling", "maintenance", "workshop"].includes(station.role)) throw new Error("留置線・保守用側線・検修線のいずれかに役割を設定してください（引上げ線は留置用にしない）");
   if (state.yard?.cuts.length || state.vehiclePlacements.length || state.operatingTrains.some((t) => t.state !== "completed")) throw new Error("既存車両を撤収してから試験車を配置してください");
   const length = vehicleCatalog.getVehicleDesign(settings.vehicleDesignId).dimensions!.lengthOverCouplersM!;
   let best: { home: YardSpan; mainline: YardSpan; distance: number } | undefined;
@@ -84,7 +82,7 @@ export function prepareFacilityTrial(state: MapState, stationId: string): void {
         const destination = port.distanceM + sign * (length + settings.mainlineClearanceM);
         if (destination <= length || destination >= trackLength(state, port.trackId) - length) continue;
         try {
-          assertAreaAllowsStabling(state, home.trackId, Math.min(home.fromM,home.toM), Math.max(home.fromM,home.toM));
+          assertPlaceAllowsStabling(state, home.trackId, Math.min(home.fromM,home.toM), Math.max(home.fromM,home.toM));
           const out = findYardPath(state, { trackId: home.trackId, distanceM: home.toM, direction }, { trackId: port.trackId, distanceM: destination });
           if (!out.length) continue;
           const arrivalDirection = Math.sign(out.at(-1)!.toM - out.at(-1)!.fromM);
@@ -113,13 +111,7 @@ export function prepareFacilityTrial(state: MapState, stationId: string): void {
   state.clock.paused = true;
 }
 export function executeFacilityCommand(state: MapState, command: FacilityCommand): string {
-  if (command.type === "facility.registerTrack") { const station = registerFacilityTrack(state, command.trackId, command.name); return `${station.name}を用途未確認の側線施設として登録`; }
-  if (command.type === "facility.setUse") {
-    const station = facility(state, command.stationId);
-    if (!FACILITY_USES.includes(command.use)) throw new Error("施設用途が不正です");
-    if (state.yard?.facilityTrial?.stationId === station.id) throw new Error("試験車を撤収してから用途を変更してください");
-    station.facilityUse = command.use; return "施設用途を設定しました（ゲーム内の指定）";
-  }
+  if (command.type === "facility.registerTrack") { const station = registerFacilityTrack(state, command.trackId, command.name); return `${station.name}を用途未確認の停車場として登録`; }
   if (command.type === "facility.prepareTrial") { prepareFacilityTrial(state, command.stationId); return `${getFacilityTrialVehicleSpec().lengthM} mの試験用保守車を配置。本線往復経路を確認しました`; }
   const trial = state.yard?.facilityTrial;
   if (!trial) throw new Error("側線の試験車がありません");
@@ -141,7 +133,7 @@ export function validateFacilityTrial(state: MapState): void {
   if (trial === undefined) return;
   if (!trial || typeof trial.stationId !== "string" || typeof trial.formationId !== "string") throw new Error("側線試験の参照が不正です");
   const station = facility(state, trial.stationId);
-  if (!["stabling", "maintenance", "depot"].includes(station.facilityUse ?? "unknown")) throw new Error("側線試験の用途が不正です");
+  if (!["stabling", "maintenance", "workshop"].includes(station.role)) throw new Error("側線試験の役割が不正です");
   const formation = state.fleet.formations.find((f) => f.id === trial.formationId);
   if (!formation || formation.vehicles.length !== 1 || state.yard!.cuts.length !== 1 || state.yard!.cuts[0].id !== trial.formationId) throw new Error("側線試験の車両が不正です");
   const unit = state.fleet.vehicleUnits.find((v) => v.id === formation.vehicles[0].vehicleId);
@@ -152,6 +144,6 @@ export function validateFacilityTrial(state: MapState): void {
     assertTrialGauge(state, [span.trackId]);
     assertStablingClearOfJunctions(state, state.tracks.find((t) => t.id === span.trackId)!, Math.min(span.fromM, span.toM), Math.max(span.fromM, span.toM));
   }
-  if (!station.stopPoints.some((p) => p.trackId === trial.home.trackId && p.startDistanceM <= Math.min(trial.home.fromM, trial.home.toM) && p.endDistanceM >= Math.max(trial.home.fromM, trial.home.toM))) throw new Error("側線試験の留置位置が施設外です");
+  if (!station.sections.some((r) => r.trackId === trial.home.trackId && r.startM <= Math.min(trial.home.fromM, trial.home.toM) && r.endM >= Math.max(trial.home.fromM, trial.home.toM))) throw new Error("側線試験の留置位置が施設外です");
   if (state.tracks.find((t) => t.id === trial.mainline.trackId)?.kind !== "main") throw new Error("試験の折返し位置が本線ではありません");
 }

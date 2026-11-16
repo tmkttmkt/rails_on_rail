@@ -1,3 +1,4 @@
+import { resolveStop } from "../src/simulation/stopPosition";
 import { describe, expect, it } from "vitest";
 import { executeCommand } from "../src/simulation/commands";
 import { createLine, createServiceSystem } from "../src/simulation/lineServiceSystem";
@@ -14,7 +15,7 @@ function setupTrackNetwork() {
   let state: any = createInitialState();
   state.lines = {};
   state.serviceSystems = {};
-  state.routes = {};
+  state.operations = {};
   state.operations = {};
   state.nextLineId = 1;
   state.nextServiceSystemId = 1;
@@ -213,8 +214,8 @@ describe("P2: 経路・物理経路 (Route & Physical Path) 単体・統合テ�
     });
 
     expect(revRoute.stops).toHaveLength(4);
-    expect(revRoute.stops[0].stationId).toBe("station-4");
-    expect(revRoute.stops[3].stationId).toBe("station-1");
+    expect(resolveStop(state, revRoute.stops[0]).stationId).toBe("station-4");
+    expect(resolveStop(state, revRoute.stops[3]).stationId).toBe("station-1");
     expect(revRoute.directionName).toBe("上り");
   });
 
@@ -230,16 +231,6 @@ describe("P2: 経路・物理経路 (Route & Physical Path) 単体・統合テ�
       ],
     });
 
-    // Mock dependent operation
-    state.operations["op-1"] = {
-      id: "op-1",
-      name: "朝1号",
-      routeId: route.id,
-      calendar: { weekdays: [1, 2, 3, 4, 5] },
-      stopTimes: [],
-      requiresReview: false,
-    };
-
     const { reviewRequiredOperationIds } = updateRoute(state, {
       id: route.id,
       stops: [
@@ -249,10 +240,10 @@ describe("P2: 経路・物理経路 (Route & Physical Path) 単体・統合テ�
       ],
     });
 
-    expect(reviewRequiredOperationIds).toContain("op-1");
-    expect(state.operations["op-1"].requiresReview).toBe(true);
+    expect(reviewRequiredOperationIds).toContain(route.id);
+    expect(state.operations[route.id].requiresReview).toBe(true);
 
-    // Cannot delete route if operation references it
-    expect(() => deleteRoute(state, route.id)).toThrow("ERR_REFERENCED_BY_OPERATION");
+    deleteRoute(state, route.id);
+    expect(state.operations[route.id]).toBeUndefined();
   });
 });

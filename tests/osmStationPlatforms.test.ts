@@ -54,3 +54,32 @@ describe("OSM旅客ホームの局所対応", () => {
     expect(match([rail("a", 2), rail("b", -2), rail("extra", 5)], [line]).matches.map((m) => m.trackId).sort()).toEqual(["a", "b"]);
   });
 });
+
+describe("事業者名の表記ゆれ", () => {
+  // 線路は東京地下鉄、ホームは東京メトロ・Tokyo Metro・東京メト（打ち間違い）と書かれている。
+  const track = (operator: string): OsmPassengerTrack => ({
+    id: "track-1",
+    points: [{ x: 0, y: 0 }, { x: 200, y: 0 }],
+    sections: [{ points: [{ x: 0, y: 0 }, { x: 200, y: 0 }], operator }],
+  });
+  const platform = (operator: string): OsmPlatform => ({
+    id: "way/1", operator,
+    points: [{ x: 40, y: 3 }, { x: 160, y: 3 }],
+  });
+  for (const name of ["東京メトロ", "Tokyo Metro", "東京メト"]) {
+    it(`ホームの事業者が「${name}」でも東京地下鉄の線路へ対応付ける`, () => {
+      const result = matchStationPlatforms({ x: 100, y: 10 }, "東京地下鉄", [track("東京地下鉄")], [platform(name)]);
+      expect(result.matches).toHaveLength(1);
+      expect(result.warnings).not.toContain("platform-geometry-missing");
+    });
+  }
+  it("別会社のホームは対応付けない", () => {
+    const result = matchStationPlatforms({ x: 100, y: 10 }, "東京地下鉄", [track("東京地下鉄")], [platform("東京都交通局")]);
+    expect(result.matches).toHaveLength(0);
+    expect(result.warnings).toContain("platform-geometry-missing");
+  });
+  it("複数の会社名の一部になる断片は同一視しない", () => {
+    const result = matchStationPlatforms({ x: 100, y: 10 }, "東京地下鉄", [track("東京地下鉄")], [platform("東京")]);
+    expect(result.matches).toHaveLength(0);
+  });
+});

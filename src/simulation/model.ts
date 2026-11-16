@@ -8,6 +8,7 @@ import type {
   OperationExecution,
   OperationExecutionStatus,
   OperationLineAssignment,
+  OperationStop,
   OperationStopTime,
   Route,
   RouteLeg,
@@ -29,6 +30,7 @@ export type {
   OperationExecution,
   OperationExecutionStatus,
   OperationLineAssignment,
+  OperationStop,
   OperationStopTime,
   Route,
   RouteLeg,
@@ -44,9 +46,6 @@ export type {
 };
 
 // Aliases for compatibility
-export type TrainRunStatus = OperationExecutionStatus;
-export type TrainRun = OperationExecution;
-export type OperationRoute = Route;
 
 export interface Point {
   x: number;
@@ -96,65 +95,99 @@ export interface TrackJunctionPort {
   distanceM: number;
 }
 
-export interface TrackJunction {
+interface JunctionBase {
   id: string;
   position: Point;
   ports: TrackJunctionPort[];
 }
 
-export type TurnoutSide = "left" | "right";
-
-export interface Turnout {
-  id: string;
-  junctionId: string;
+export interface JointJunction extends JunctionBase { kind: "joint" }
+export interface TurnoutJunction extends JunctionBase {
+  kind: "turnout";
   typeId: string;
+  /** 旧暗黙分岐など、形式を仮設定した場合の根拠。 */
+  note?: string;
+  /** 接続口のtrackIdをキーとする参照。 */
   throughTrackId: string;
   divergingTrackId: string;
   side: TurnoutSide;
 }
+export type TrackJunction = JointJunction | TurnoutJunction;
 
-export interface StationStopPoint {
-  id: string;
-  trackId: string;
-  startDistanceM: number;
-  endDistanceM: number;
-  startPosition: Point;
-  endPosition: Point;
-  direction: "both";
-}
+export type TurnoutSide = "left" | "right";
 
-// 停車場の種類。日本の鉄道では停車場が上位区分であり、
-// 駅・信号場・操車場はその種類である。
-export type StationKind = "station" | "signal-box" | "yard" | "depot";
-export const STATION_KINDS: readonly StationKind[] = ["station", "signal-box", "yard", "depot"];
-export const STATION_KIND_LABELS: Record<StationKind, string> = {
-  "station": "駅",
+
+
+// 停車場の役割。車両を止められる場所の区分で、駅・信号場・留置線・引上げ線などを一つの軸で表す。
+// 日本の鉄道では停車場が上位区分であり、駅・信号場はその種類である。構内の性格（操車場・車両基地）は
+// 停車場ではなく駅グループが受け持つため、ここには入れない。
+export const STATION_ROLES = ["platform", "stabling", "headshunt", "maintenance", "workshop", "signal-box", "unknown"] as const;
+export type StationRole = typeof STATION_ROLES[number];
+export const STATION_ROLE_LABELS: Record<StationRole, string> = {
+  platform: "旅客ホーム",
+  stabling: "留置線",
+  headshunt: "引上げ線",
+  maintenance: "保守用側線",
+  workshop: "検修・作業線",
   "signal-box": "信号場",
-  "yard": "操車場",
-  "depot": "車両基地",
+  unknown: "用途未確認",
 };
+/** 車両を留置できる役割。引上げ線と用途未確認は一時的な入換停止用で、長期留置を割り当てない。 */
+export const STABLING_ROLES: readonly StationRole[] = ["platform", "stabling", "maintenance", "workshop"];
 
-export const FACILITY_USES = ["unknown", "stabling", "headshunt", "maintenance", "depot"] as const;
-export type FacilityUse = typeof FACILITY_USES[number];
-export const FACILITY_USE_LABELS: Record<FacilityUse, string> = { unknown: "用途未確認", stabling: "留置線", headshunt: "引上げ線", maintenance: "保守用側線", depot: "車庫・検修施設" };
+/** 線路上の区間。幾何計算と表示で共通に使う。 */
+export interface TrackRange { trackId: string; startM: number; endM: number }
 
+/**
+ * 停車区間。停車場が持つ線路上の1区間で、番線ごとに1本以上を持つ。
+ * IDは作成時に決め、算出で振り直さない。経路の停車はこのIDを指す。
+ */
+export interface StopPositionRule {
+  direction: "forward" | "reversed";
+  serviceSystemId?: string;
+  carCount?: number;
+  minLengthM?: number;
+  maxLengthM?: number;
+  anchor: "front" | "center" | "rear";
+  /** 停車区間の距離が小さい端からの距離。進入方向には依存しない。 */
+  offsetM: number;
+}
+export interface StationSection extends TrackRange { id: string; stopRules?: StopPositionRule[] }
+
+/** 駅グループ。停車場と特殊施設をまとめる構内の単位。 */
+export interface StationComplex { id: string; name: string }
+
+/**
+ * 停車場。車両を止められる場所。2面4線の駅なら1つの停車場が番線ごとの停車区間を4本持つ。
+ * 止められる範囲は保存しない。分岐支障・他停車場との間隔を引いた結果は stationPlaces の
+ * usableSpans で算出する。経緯は docs/designs/station-sections.md にある。
+ */
 export interface Station {
   id: string;
   name: string;
-  kind: StationKind;
+  role: StationRole;
+  /** 駅グループ所属。グループ外の停車場を許す。 */
+  complexId?: string;
   position: Point;
-  stopPoints: StationStopPoint[];
+  /** 停車区間。停車場の存在は確認済みだが範囲が未確定な場合だけ空を許す。 */
+  sections: StationSection[];
   /** 駅の存在は確認済みだが旅客停車範囲は未確定。範囲の代用を作らない。 */
   unresolvedReason?: string;
-  facilityUse?: FacilityUse;
+  basis: "source" | "layout";
+  note?: string;
 }
 
-export const STATION_AREA_ROLES = ["platform", "stabling", "headshunt", "workshop", "maintenance", "throat", "transit", "unknown"] as const;
-export type StationAreaRole = typeof STATION_AREA_ROLES[number];
-export const STATION_AREA_LABELS: Record<StationAreaRole, string> = { platform: "旅客ホーム", stabling: "留置線群", headshunt: "引上げ線", workshop: "検修・作業線群", maintenance: "保守用側線", throat: "分岐・咽喉部", transit: "入出庫・接続通路", unknown: "用途未確認" };
-export interface StationComplex { id: string; name: string }
-export interface StationAreaRange { trackId: string; startM: number; endM: number }
-export interface StationArea { id: string; complexId: string; name: string; role: StationAreaRole; ranges: StationAreaRange[]; stationId?: string; basis: "source" | "layout"; note?: string }
+export const SPECIAL_FACILITY_KINDS = ["turntable", "hump", "washer"] as const;
+export type SpecialFacilityKind = typeof SPECIAL_FACILITY_KINDS[number];
+export const SPECIAL_FACILITY_LABELS: Record<SpecialFacilityKind, string> = { turntable: "転車台", hump: "ハンプ", washer: "洗車機" };
+/** 特殊施設の配置。線路区間の所有や運転動作とは独立して管理する。 */
+export interface SpecialFacility {
+  id: string;
+  name: string;
+  kind: SpecialFacilityKind;
+  position: Point;
+  complexId?: string;
+}
 
 export interface TrackGroup {
   id: string;
@@ -166,9 +199,13 @@ export interface OperatingTrain {
   id: string;
   name: string;
   formationId: string;
-  routeId: string;
+  operationId: string;
   trainRunId?: string;
   operationExecutionId?: string;
+  coupledToTrainId?: string;
+  completionPlacementHandled?: boolean;
+  /** Actual speed for stock with a nominal performance profile. */
+  currentSpeedKph?: number;
   speedKph: number;
   dwellSeconds: number;
   state: "running" | "dwelling" | "completed";
@@ -205,21 +242,20 @@ export interface SimulationClock {
 }
 
 export interface MapState {
+  procurement?: import("./procurement").ProcurementState;
   yard?: YardState;
-  version: 15;
+  version: 25;
   clock: SimulationClock;
   tracks: Track[];
   trackGroups: TrackGroup[];
   junctions: TrackJunction[];
-  turnouts: Turnout[];
   stations: Station[];
   stationComplexes: StationComplex[];
-  stationAreas: StationArea[];
+  specialFacilities: SpecialFacility[];
   nextStationComplexId: number;
-  nextStationAreaId: number;
+  nextSpecialFacilityId: number;
   lines: Record<string, Line>;
   serviceSystems: Record<string, ServiceSystem>;
-  routes: Record<string, Route>;
   operations: Record<string, Operation>;
   vehicleDuties: Record<string, VehicleDuty>;
   vehicleDutyExecutions: Record<string, VehicleDutyExecution>;
@@ -227,23 +263,12 @@ export interface MapState {
   operatingTrains: OperatingTrain[];
   fleet: FleetState;
   vehiclePlacements: VehiclePlacement[];
-  // Backward compatibility alias properties
-  operationRoutes: Record<string, any>;
-  servicePatterns: Record<string, any>;
-  stopPatterns: Record<string, any>;
-  trainRuns: Record<string, any>;
-  nextOperationRouteId?: number;
-  nextServicePatternId?: number;
-  nextStopPatternId?: number;
-  nextTrainRunId?: number;
   nextTrackId: number;
   nextTrackGroupId: number;
   nextJunctionId: number;
-  nextTurnoutId: number;
   nextStationId: number;
   nextLineId: number;
   nextServiceSystemId: number;
-  nextRouteId: number;
   nextOperationId: number;
   nextVehicleDutyId: number;
   nextVehicleDutyExecutionId: number;
@@ -268,17 +293,15 @@ export interface Viewport {
 
 export function createInitialState(): MapState {
   const state: MapState = {
-    version: 15,
+    version: 25,
     clock: createInitialClock(),
     tracks: [],
     trackGroups: [],
     junctions: [],
-    turnouts: [],
     stations: [],
-    stationComplexes: [], stationAreas: [], nextStationComplexId: 1, nextStationAreaId: 1,
+    stationComplexes: [], specialFacilities: [], nextStationComplexId: 1, nextSpecialFacilityId: 1,
     lines: {},
     serviceSystems: {},
-    routes: {},
     operations: {},
     vehicleDuties: {},
     vehicleDutyExecutions: {},
@@ -286,22 +309,12 @@ export function createInitialState(): MapState {
     operatingTrains: [],
     fleet: createInitialFleetState(),
     vehiclePlacements: [],
-    operationRoutes: {},
-    servicePatterns: {},
-    stopPatterns: {},
-    trainRuns: {},
-    nextOperationRouteId: 1,
-    nextServicePatternId: 1,
-    nextStopPatternId: 1,
-    nextTrainRunId: 1,
     nextTrackId: 1,
     nextTrackGroupId: 1,
     nextJunctionId: 1,
-    nextTurnoutId: 1,
     nextStationId: 1,
     nextLineId: 1,
     nextServiceSystemId: 1,
-    nextRouteId: 1,
     nextOperationId: 1,
     nextVehicleDutyId: 1,
     nextVehicleDutyExecutionId: 1,

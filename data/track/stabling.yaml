@@ -1,4 +1,5 @@
 # 暫定ゲーム設定。車両幅・建築限界の規格値ではない。
+formatVersion: 1
 status: draft
 sources: []
 minimumTrackCenterSeparationM: 4

@@ -2,6 +2,10 @@ formatVersion: 1
 catalog: vehicle-coupler-systems
 
 items:
+  - id: emu-tight-lock
+    name: 電車用密着連結器（簡略）
+    directlyCompatibleWithIds: [emu-tight-lock]
+
   - id: buffer-and-chain
     name: バッファー・鎖式連結器
     status: draft

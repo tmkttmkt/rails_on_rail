@@ -1,6 +1,7 @@
+import { getAssignableFormations, getRuntimeFormation } from "../simulation/fleet";
 import { vehicleCatalog } from "../data/vehicleCatalog";
-import { formationTemplateCatalog, type FormationTemplate } from "../data/formationTemplateCatalog";
 import { getFormationLengthM } from "../simulation/fleet";
+import { getFormationPerformance } from "../simulation/vehiclePerformance";
 import { getFormationOperationalStatus, type MapState } from "../simulation/model";
 import { getEligibleRoutesForPlacement, getIneligibleRouteReasons } from "../simulation/selectors";
 import { formatGameTime, getStatusBadgeClass, getStatusLabel, type FleetUiState } from "./fleetView";
@@ -11,18 +12,17 @@ function formationStatusLabel(state: MapState, id: string, status: Parameters<ty
 }
 
 export function renderFleetLeftPanel(state: MapState, uiState: FleetUiState): string {
-  const { leftSubTab, acquireCategory, formationFilter, selectedFormationId } = uiState;
+  const { leftSubTab, formationFilter, selectedFormationId } = uiState;
 
   const tabSwitchHtml = `
     <div class="fleet-tab-switch">
-      <button data-fleet-tab="formations" class="${leftSubTab === "formations" ? "active" : ""}">編成 (${state.fleet.formations.length})</button>
+      <button data-fleet-tab="formations" class="${leftSubTab === "formations" ? "active" : ""}">編成 (${getAssignableFormations(state.fleet).length})</button>
       <button data-fleet-tab="vehicles" class="${leftSubTab === "vehicles" ? "active" : ""}">保有車両 (${state.fleet.vehicleUnits.length})</button>
-      <button data-fleet-tab="acquire" class="${leftSubTab === "acquire" ? "active" : ""}">テスト取得</button>
-    </div>
+    </div><button id="fleet-open-purchase" class="fleet-purchase-open">＋ 車両を購入</button>
   `;
 
   if (leftSubTab === "formations") {
-    const filteredFormations = state.fleet.formations.filter((f) => {
+    const filteredFormations = getAssignableFormations(state.fleet).filter((f) => {
       const status = getFormationOperationalStatus(state, f.id);
       if (formationFilter === "all") return true;
       return status === formationFilter;
@@ -91,7 +91,7 @@ export function renderFleetLeftPanel(state: MapState, uiState: FleetUiState): st
             </li>
           `;
         }).join("")
-      : `<div class="empty-list">保有車両はありません。「テスト取得」タブから取得できます。</div>`;
+      : `<div class="empty-list">保有車両はありません。「車両を購入」から購入できます。</div>`;
 
     return `
       ${tabSwitchHtml}
@@ -100,59 +100,12 @@ export function renderFleetLeftPanel(state: MapState, uiState: FleetUiState): st
     `;
   }
 
-  // leftSubTab === "acquire"
-  const catSwitchHtml = `
-    <div class="geometry-switch mb-2">
-      <button data-acquire-cat="templates" class="${acquireCategory === "templates" ? "active" : ""}">完成編成テンプレート</button>
-      <button data-acquire-cat="units" class="${acquireCategory === "units" ? "active" : ""}">個別車両</button>
-    </div>
-  `;
-
-  let itemsHtml = "";
-  if (acquireCategory === "templates") {
-    itemsHtml = formationTemplateCatalog.templates.map((tpl: FormationTemplate) => `
-      <div class="acquire-card">
-        <div class="acquire-card-header">
-          <strong>${tpl.name}</strong>
-          <button data-acquire-template="${tpl.id}" class="primary small">無償取得</button>
-        </div>
-        <div class="acquire-card-sub">
-          <span>${tpl.vehicles.length}両構成</span>
-          <span>連結方向: ${tpl.vehicles[0]?.orientation ?? "forward"}</span>
-        </div>
-      </div>
-    `).join("");
-  } else {
-    itemsHtml = vehicleCatalog.vehicleDesigns.map((design) => {
-      const lengthStr = design.dimensions?.lengthOverCouplersM ? `${design.dimensions.lengthOverCouplersM} m` : "20 m";
-      const frontCoupler = vehicleCatalog.couplerSystems.find((c) => c.id === design.connections.front.couplerSystemId)?.name ?? design.connections.front.couplerSystemId;
-      return `
-        <div class="acquire-card">
-          <div class="acquire-card-header">
-            <strong>${design.name}</strong>
-            <button data-acquire-design="${design.id}" class="primary small">無償取得</button>
-          </div>
-          <div class="acquire-card-sub">
-            <span>型式: ${design.manufacturerModelName}</span>
-            <span>全長: ${lengthStr}</span>
-            <span>連結器: ${frontCoupler}</span>
-          </div>
-        </div>
-      `;
-    }).join("");
-  }
-
-  return `
-    ${tabSwitchHtml}
-    <div class="acquire-notice">※ テスト用のため無償で取得できます</div>
-    ${catSwitchHtml}
-    <div class="acquire-list">${itemsHtml}</div>
-  `;
+  return tabSwitchHtml;
 }
 
 export function renderFleetRightPanel(state: MapState, uiState: FleetUiState): string {
   const formation = uiState.selectedFormationId
-    ? state.fleet.formations.find((f) => f.id === uiState.selectedFormationId)
+    ? getRuntimeFormation(state.fleet, uiState.selectedFormationId)
     : null;
 
   if (!formation) {
@@ -166,14 +119,16 @@ export function renderFleetRightPanel(state: MapState, uiState: FleetUiState): s
 
   const status = getFormationOperationalStatus(state, formation.id);
   const { lengthM, estimatedLength } = getFormationLengthM(state.fleet, formation);
-  const isEditable = status === "unplaced";
+  const performance=getFormationPerformance(state.fleet,formation);
+  const isEditable = state.fleet.formations.some(f=>f.id===formation.id) && status === "unplaced" && !state.fleet.trains.some(t => t.id === formation.id && (t.coreFormationId || t.coreVehicleId));
 
   // Placed info / Reservation info / Train info
   const placement = state.vehiclePlacements.find((p) => p.formationId === formation.id);
   const yardCut = state.yard?.cuts.find((c) => c.id === formation.id);
   const station = placement ? state.stations.find((s) => s.id === placement.stationId) : null;
-  const reservation = Object.values(state.trainRuns || {}).find((r) => r.formationId === formation.id && r.status === "reserved");
-  const reservationRoute = reservation ? state.operationRoutes[reservation.routeId] : null;
+  const reservation = Object.values(state.operationExecutions).find((r) => r.formationId === formation.id && r.status === "reserved");
+  const reservationRouteId = reservation ? state.operations[reservation.operationId]?.id : undefined;
+  const reservationRoute = reservationRouteId ? state.operations[reservationRouteId] : null;
   const operatingTrain = state.operatingTrains.find((t) => t.formationId === formation.id && t.state !== "completed");
 
   let statusDetailHtml = "";
@@ -185,7 +140,7 @@ export function renderFleetRightPanel(state: MapState, uiState: FleetUiState): s
   } else if (status === "reserved" && reservation) {
     statusDetailHtml = `
       <div class="status-box warning">
-        発車予約: <strong>${reservationRoute?.name ?? reservation.routeId}</strong><br>
+        発車予約: <strong>${reservationRoute?.name ?? reservation.operationId}</strong><br>
         予定時刻: ${formatGameTime(reservation.scheduledDepartureTimeMs)} (${Math.max(0, Math.round((reservation.scheduledDepartureTimeMs - state.clock.currentTimeMs) / 1000))}秒後)
       </div>
     `;
@@ -260,7 +215,7 @@ export function renderFleetRightPanel(state: MapState, uiState: FleetUiState): s
           </div>
           <button id="fleet-add-vehicle-btn" class="secondary full">車両を編成に追加</button>
         </div>
-      ` : '<small class="text-muted">追加可能な未所属車両がありません。「テスト取得」から車両を取得してください。</small>'}
+      ` : '<small class="text-muted">追加可能な未所属車両がありません。「車両を購入」から購入してください。</small>'}
     `;
   }
 
@@ -272,12 +227,12 @@ export function renderFleetRightPanel(state: MapState, uiState: FleetUiState): s
     actionSectionHtml = `
       <div class="divider"></div>
       <button id="fleet-place-btn" class="primary full mb-2" ${formation.vehicles.length === 0 ? "disabled" : ""}>駅へ配置 (地図上で指示)</button>
-      ${status === "unplaced" ? `<button id="fleet-delete-formation-btn" class="danger full" ${formation.vehicles.length > 0 ? "disabled" : ""}>編成を削除</button>` : ""}
+      ${isEditable ? `<button id="fleet-delete-formation-btn" class="danger full" ${formation.vehicles.length > 0 ? "disabled" : ""}>編成を削除</button>` : ""}
     `;
   } else if (status === "placed") {
     // Route options filtering
     const eligibleRoutes = placement ? getEligibleRoutesForPlacement(state, placement.id) : [];
-    const allRoutes = Object.values(state.operationRoutes || {});
+    const allRoutes = Object.values(state.operations);
 
     const routesHtml = allRoutes.map((r) => {
       const isEligible = eligibleRoutes.some((er) => er.id === r.id);
@@ -312,7 +267,7 @@ export function renderFleetRightPanel(state: MapState, uiState: FleetUiState): s
 
           <label for="dispatch-speed-input">運転速度 <small>(テスト用一定速度)</small></label>
           <div class="input-with-unit">
-            <input id="dispatch-speed-input" type="number" min="1" max="500" value="80">
+            <input id="dispatch-speed-input" type="number" min="1" max="500" value="${performance?.maximumSpeedKmh??80}">
             <span>km/h</span>
           </div>
 
@@ -337,7 +292,7 @@ export function renderFleetRightPanel(state: MapState, uiState: FleetUiState): s
     <div class="formation-detail-header">
       <div class="formation-name-row">
         <strong id="formation-name-display">${formation.name}</strong>
-        <button id="fleet-rename-formation-btn" class="ghost small">改名</button>
+        ${!state.fleet.formations.some(f=>f.id===formation.id) ? '<small>組成は左側で編集する。個体の名前は事業者番号で表示する</small>' : '<button id="fleet-rename-formation-btn" class="ghost small">改名</button>'}
       </div>
       <span class="badge ${getStatusBadgeClass(status)}">${formationStatusLabel(state, formation.id, status)}</span>
     </div>
@@ -347,6 +302,7 @@ export function renderFleetRightPanel(state: MapState, uiState: FleetUiState): s
     </div>
 
     ${statusDetailHtml}
+    ${performance?`<p>最高 ${performance.maximumSpeedKmh} km/h · 加速 ${performance.accelerationKmhPerSecond} km/h/s · 常用減速 ${performance.serviceDecelerationKmhPerSecond} km/h/s（簡易性能）</p>`:""}
 
     <p class="eyebrow mt-2">編成車両構成 (前後順)</p>
     <div class="vehicle-sequence">

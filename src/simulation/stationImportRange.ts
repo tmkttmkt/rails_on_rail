@@ -1,7 +1,7 @@
 import { MIN_PASSENGER_IMPORT_LENGTH_M } from "./osmStationPlatforms";
 import type { StablingSpan } from "./stabling";
 import { closestPointOnSegment, sampleTrack } from "./geometry";
-import type { MapState, Point, StationStopPoint, Track } from "./model";
+import type { MapState, Point, StationSection, Track } from "./model";
 
 export function projectStationOnTrack(track: Track, target: Point): { distanceM: number; alongM: number; totalM: number; pointAt: (m: number) => Point } {
   const points = sampleTrack(track);
@@ -28,15 +28,14 @@ export function projectStationOnTrack(track: Track, target: Point): { distanceM:
 }
 
 /** 元の駅座標から既知の誤生成範囲を復元する。遠い線路・支障区間は省略する。 */
-export function restoreStationStopPoint(state: MapState, point: StationStopPoint, target: Point): StationStopPoint | undefined {
-  const track = state.tracks.find((t) => t.id === point.trackId);
+export function restoreStationSection(state: MapState, section: StationSection, target: Point): StationSection | undefined {
+  const track = state.tracks.find((t) => t.id === section.trackId);
   if (!track) throw new Error("復元対象の線路がない");
   const hit = projectStationOnTrack(track, target);
   if (hit.distanceM > 150) return undefined;
   const span = getStationImportRange(state, track, hit.alongM, hit.totalM, 90);
   if (!span) return undefined;
-  return { ...point, startDistanceM: span.startM, endDistanceM: span.endM,
-    startPosition: hit.pointAt(span.startM), endPosition: hit.pointAt(span.endM) };
+  return { ...section, startM: span.startM, endM: span.endM };
 }
 
 /** 旅客駅は留置用の隣接線間隔や曲率で除外せず、実際の接続点間で範囲を切る。 */

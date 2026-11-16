@@ -1,25 +1,25 @@
 /** Read-only audit: does not repair or save a game map. */
 import fs from "node:fs";
 import { createHash } from "node:crypto";
-import { parseSaveFile } from "../src/simulation/persistence";
 import { findYardPath } from "../src/simulation/yard";
 import { findPhysicalRouteBetweenStops } from "../src/simulation/pathfinding";
 import type { Station } from "../src/simulation/model";
+import { requireSave } from "./_requireSave";
 
 const input = "saves/osm-tobu-tojo-areas.json";
+const state = requireSave(input).state;
 const raw = fs.readFileSync(input, "utf8");
-const state = parseSaveFile(raw).state;
 const before = JSON.stringify(state);
 const names: string[] = JSON.parse(fs.readFileSync("saves/research-tojo-holiday-summary.json", "utf8")).stations;
 const stations = names.map((name) => {
-  const found = state.stations.filter((s) => s.kind === "station" && s.name.replaceAll("ケ", "ヶ") === name.replaceAll("ケ", "ヶ"));
+  const found = state.stations.filter((s) => s.role === "platform" && s.name.replaceAll("ケ", "ヶ") === name.replaceAll("ケ", "ヶ"));
   if (found.length !== 1) throw new Error(`Station match not unique: ${name}`);
   return found[0];
 });
-const mid = (p: Station["stopPoints"][number]) => (p.startDistanceM + p.endDistanceM) / 2;
+const mid = (p: Station["sections"][number]) => (p.startM + p.endM) / 2;
 const stationRows = stations.map((s) => ({
   name: s.name, id: s.id,
-  platforms: s.stopPoints.map((p) => ({ id: p.id, trackId: p.trackId, midpointM: mid(p), lengthM: p.endDistanceM - p.startDistanceM, fits200mByLength: p.endDistanceM - p.startDistanceM >= 200, direction: p.direction })),
+  platforms: s.sections.map((p) => ({ id: p.id, trackId: p.trackId, midpointM: mid(p), lengthM: p.endM - p.startM, fits200mByLength: p.endM - p.startM >= 200, direction: "both" })),
 }));
 type Edge = { from: string; to: string; startDirection: number; endDirection: number; distanceM: number; tracks: string[] };
 const pairs: { from: string; to: string; direction: string; straightDistanceM: number; candidates: Edge[]; rejectedDetours: number }[] = [];
@@ -29,7 +29,7 @@ for (const [direction, ordered] of [["down", stations], ["up", [...stations].rev
     const straightDistanceM = Math.hypot(b.position.x - a.position.x, b.position.y - a.position.y);
     const candidates: Edge[] = [];
     let rejectedDetours = 0;
-    for (const from of a.stopPoints) for (const to of b.stopPoints) for (const startDirection of [1, -1]) {
+    for (const from of a.sections) for (const to of b.sections) for (const startDirection of [1, -1]) {
       try {
         const spans = findYardPath(state, { trackId: from.trackId, distanceM: mid(from), direction: startDirection }, { trackId: to.trackId, distanceM: mid(to) });
         const distanceM = spans.reduce((n, s) => n + Math.abs(s.toM - s.fromM), 0);
@@ -61,14 +61,14 @@ const chains = ["down", "up"].map((direction) => {
   const shortest = reachable.sort((a, b) => a.totalM - b.totalM)[0];
   return { direction, found: !!shortest, failedAt, shortestDistanceM: shortest?.totalM, sequence: shortest?.sequence };
 });
-const facilities = state.stations.filter((s) => s.kind !== "station").map((s) => ({
-  id: s.id, name: s.name, kind: s.kind,
-  ranges: s.stopPoints.map((p) => ({ id: p.id, trackId: p.trackId, startM: p.startDistanceM, endM: p.endDistanceM, lengthM: p.endDistanceM - p.startDistanceM })),
+const facilities = state.stations.filter((s) => s.role !== "platform").map((s) => ({
+  id: s.id, name: s.name, kind: s.role,
+  ranges: s.sections.map((p) => ({ id: p.id, trackId: p.trackId, startM: p.startM, endM: p.endM, lengthM: p.endM - p.startM })),
 }));
 // Demonstrate whether the current public route helper respects track constraints.
 const a = stations[0], b = stations[1];
-const helperChecks = a.stopPoints.map((p) => {
-  const path = findPhysicalRouteBetweenStops(state, { stationId: a.id, trackId: p.trackId, distanceM: mid(p) }, { stationId: b.id, trackId: b.stopPoints[0].trackId, distanceM: mid(b.stopPoints[0]) });
+const helperChecks = a.sections.map((p) => {
+  const path = findPhysicalRouteBetweenStops(state, { stationId: a.id, trackId: p.trackId, distanceM: mid(p) }, { stationId: b.id, trackId: b.sections[0].trackId, distanceM: mid(b.sections[0]) });
   return { requestedTrackId: p.trackId, actualFirstTrackId: path.tracks[0]?.trackId, honored: path.tracks[0]?.trackId === p.trackId };
 });
 if (JSON.stringify(state) !== before || fs.readFileSync(input, "utf8") !== raw) throw new Error("Input state changed");

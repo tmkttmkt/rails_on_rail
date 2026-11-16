@@ -37,3 +37,59 @@ items:
         orientation: forward
       - designId: generic-light-diesel-railcar
         orientation: reversed
+
+  - id: tobu-30000-4car
+    name: 東武30000系相当 4両
+    compositionPolicy: fixed
+    vehicles:
+      - {designId: tobu-30000-tc, orientation: forward}
+      - {designId: tobu-30000-m1, orientation: forward}
+      - {designId: tobu-30000-m2, orientation: forward}
+      - {designId: tobu-30000-tc, orientation: reversed}
+
+  - id: tobu-30000-6car
+    name: 東武30000系相当 6両
+    compositionPolicy: fixed
+    vehicles:
+      - {designId: tobu-30000-tc, orientation: forward}
+      - {designId: tobu-30000-m1, orientation: forward}
+      - {designId: tobu-30000-m2, orientation: forward}
+      - {designId: tobu-30000-t, orientation: forward}
+      - {designId: tobu-30000-m3, orientation: forward}
+      - {designId: tobu-30000-tc, orientation: reversed}
+
+  - id: tobu-30000-10car
+    name: 東武30000系相当 10両固定・単一管理編成
+    compositionPolicy: fixed
+    vehicles:
+      - {designId: tobu-30000-tc, orientation: forward}
+      - {designId: tobu-30000-m1, orientation: forward}
+      - {designId: tobu-30000-m2, orientation: forward}
+      - {designId: tobu-30000-tc, orientation: reversed}
+      - {designId: tobu-30000-tc, orientation: forward}
+      - {designId: tobu-30000-m1, orientation: forward}
+      - {designId: tobu-30000-m2, orientation: forward}
+      - {designId: tobu-30000-t, orientation: forward}
+      - {designId: tobu-30000-m3, orientation: forward}
+      - {designId: tobu-30000-tc, orientation: reversed}
+
+  - id: tobu-30000-4plus6
+    name: 東武30000系相当 4＋6固定組成
+    compositionPolicy: fixed
+    operatingComposition:
+      parts:
+        - {name: 4両編成, carCount: 4}
+        - {name: 6両編成, carCount: 6}
+      corePartIndex: 1
+      couplingPolicy: fixed
+    vehicles:
+      - {designId: tobu-30000-tc, orientation: forward}
+      - {designId: tobu-30000-m1, orientation: forward}
+      - {designId: tobu-30000-m2, orientation: forward}
+      - {designId: tobu-30000-tc, orientation: reversed}
+      - {designId: tobu-30000-tc, orientation: forward}
+      - {designId: tobu-30000-m1, orientation: forward}
+      - {designId: tobu-30000-m2, orientation: forward}
+      - {designId: tobu-30000-t, orientation: forward}
+      - {designId: tobu-30000-m3, orientation: forward}
+      - {designId: tobu-30000-tc, orientation: reversed}

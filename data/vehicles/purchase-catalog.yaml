@@ -1,0 +1,21 @@
+formatVersion: 1
+catalog: vehicle-purchase
+# Fictional game prices in yen; not real procurement quotations.
+initialCashYen: 10000000000
+maximumQuantity: 20
+items:
+  - {id: tobu-30000-4plus6, kind: template, referenceId: tobu-30000-4plus6, name: 東武30000系相当 4＋6両, priceYen: 1500000000, category: commuter, description: 4両と6両を一体で運用する固定組成。6両側を核とし、未配置時に組成を解除できる。}
+  - {id: tobu-30000-10car, kind: template, referenceId: tobu-30000-10car, name: 東武30000系相当 10両, priceYen: 1500000000, category: commuter, description: 全10両を一つの管理編成として扱う。組成を変えずに運用する場合に適する。}
+  - {id: tobu-30000-4car, kind: template, referenceId: tobu-30000-4car, name: 東武30000系相当 4両, priceYen: 600000000, category: commuter, description: 4両の管理編成。単独運用や組成への追加に使える。}
+  - {id: tobu-30000-6car, kind: template, referenceId: tobu-30000-6car, name: 東武30000系相当 6両, priceYen: 900000000, category: commuter, description: 6両の管理編成。単独運用や組成への追加に使える。}
+  - {id: light-diesel, kind: vehicle, referenceId: generic-light-diesel-railcar, name: 軽便ディーゼル動車, priceYen: 80000000, category: railcar, description: 旅客を運ぶ小型の動力車。単車で配置できる。}
+  - {id: light-steam, kind: vehicle, referenceId: generic-light-steam-0-4-0, name: 軽便蒸気機関車, priceYen: 50000000, category: locomotive, description: 軽便線向けの機関車。客車や貨車と組み合わせて使う。}
+  - {id: yard-locomotive, kind: vehicle, referenceId: prototype-yard-locomotive-1520, name: 入換用ディーゼル機関車, priceYen: 120000000, category: locomotive, description: 1520 mm軌間の入換用機関車。操車で車両列を動かす。}
+  - {id: light-coach, kind: vehicle, referenceId: generic-light-two-axle-coach, name: 軽便二軸客車, priceYen: 15000000, category: coach, description: 無動力の旅客車両。適合する機関車と連結して使う。}
+  - {id: light-wagon, kind: vehicle, referenceId: generic-light-two-axle-flat-wagon, name: 軽便二軸平貨車, priceYen: 5000000, category: freight, description: 無動力の貨車。連結器と貫通ブレーキの適合を確認して組成する。}
+  - {id: yard-wagon, kind: vehicle, referenceId: prototype-yard-wagon-1520, name: 1520 mm貨車, priceYen: 10000000, category: freight, description: 1520 mm軌間の貨車。操車場での仕分けや再組成に使う。}
+  - {id: tobu-30000-tc, kind: vehicle, referenceId: tobu-30000-tc, name: 30000系相当 Tc 制御車, priceYen: 130000000, category: commuter, description: 運転台を持つ無動力車。編成を構成するための単車販売。}
+  - {id: tobu-30000-m1, kind: vehicle, referenceId: tobu-30000-m1, name: 30000系相当 M1 電動車, priceYen: 180000000, category: commuter, description: 編成を構成する電動車。単車販売。}
+  - {id: tobu-30000-m2, kind: vehicle, referenceId: tobu-30000-m2, name: 30000系相当 M2 電動車, priceYen: 180000000, category: commuter, description: 編成を構成する電動車。単車販売。}
+  - {id: tobu-30000-m3, kind: vehicle, referenceId: tobu-30000-m3, name: 30000系相当 M3 電動車, priceYen: 180000000, category: commuter, description: 編成を構成する電動車。単車販売。}
+  - {id: tobu-30000-t, kind: vehicle, referenceId: tobu-30000-t, name: 30000系相当 T 付随車, priceYen: 110000000, category: commuter, description: 運転台のない無動力車。編成を構成するための単車販売。}

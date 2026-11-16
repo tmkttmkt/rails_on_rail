@@ -1,24 +1,29 @@
+import { createVehiclePurchaseWindow } from "./ui/vehiclePurchaseWindow";
+import { renderOperatingFormationEditor, attachOperatingFormationEditor, renderDutyAllocator, renderOperationCouplingEditor, attachOperationCouplingEditor } from "./ui/operatingFormationEditor";
+import { getRuntimeFormation } from "./simulation/fleet";
+import { resolveStop } from "./simulation/stopPosition";
+import { pointAtTrackDistance } from "./simulation/operations";
+import { autoOperationName, normalizeBox, resolveAppendedStop, selectWithinBox } from "./ui/uiHelpers";
 import "./style.css";
 import { trackCatalog, type TrackSpecification } from "./data/trackCatalog";
-import { alignPathEndsToConnection, alignPathsToConnection, centeredConnectionCandidateIndex, connectionCandidateCount, connectionCandidateIndexFromSelectedTrack, executeCommand, findTrackGroup, type MapCommand } from "./simulation/commands";
+import { executeCommand, type MapCommand } from "./simulation/commands";
+import { alignPathEndsToConnection, alignPathsToConnection, centeredConnectionCandidateIndex, connectionCandidateCount, connectionCandidateIndexFromSelectedTrack, findTrackGroup } from "./simulation/trackBundle";
 import { analyzeTrackLines, closestPointOnSegment, createParallelLines, findAllNearbyTrackEndpoints, findNearestStraightStartPoint, findNearestTrackEndpoint, findNearestTrackPoint, projectPointToAxis, recommendedCantMm, sampleTrack, type NearestTrackPoint } from "./simulation/geometry";
 import {
   createInitialCamera,
   createInitialState,
   screenToWorld,
+  worldToScreen,
   zoomAt,
   type Camera,
   type MapState,
   type Point,
   type Station,
   type StationComplex,
-  type StationKind,
+  type StationSection,
   type TrackGeometry,
+  type TrackRange,
   type Viewport,
-  STATION_KINDS,
-  STATION_KIND_LABELS,
-  FACILITY_USE_LABELS,
-  STATION_AREA_LABELS,
   TRACK_KIND_LABELS,
 } from "./simulation/model";
 import { collapsedStationComplexes, drawMap, type PlacementPreviewState } from "./ui/renderer";
@@ -31,16 +36,19 @@ import { createInitialLineUiState, renderLineLeftPanel, renderLineRightPanel, ty
 import { createInitialRouteUiState, renderRouteLeftPanel, renderRouteRightPanel, type RouteUiState } from "./ui/routePanel";
 import { createInitialScheduleUiState, renderScheduleLeftPanel, renderScheduleRightPanel, type ScheduleUiState } from "./ui/schedulePanel";
 import { createInitialVehicleDutyUiState, renderVehicleDutyLeftPanel, renderVehicleDutyRightPanel, type VehicleDutyUiState } from "./ui/vehicleDutyPanel";
-import { getServiceSystemsByLine } from "./simulation/selectors";
 import { buildOperationRoute } from "./simulation/pathfinding";
 import { prepareYardScenario } from "./simulation/yardScenario";
 import { yardPoint } from "./simulation/yard";
 import { renderStationComplexPanel } from "./ui/stationComplexPanel";
-import { stationAreaPoints, stationComplexBounds, type StationAreaCommand } from "./simulation/stationAreas";
+import { findPlace, placeRoleLabel, renderStationPlacePanel } from "./ui/stationPlacePanel";
+import { renderSpecialFacilityPanel } from "./ui/specialFacilityPanel";
+import { createInitialFacilityIndexUiState, renderFacilityIndexPanel, type FacilityIndexUiState } from "./ui/facilityIndexPanel";
+import { complexRanges, placeRangePoints, sectionRangesBetween, stationComplexBounds, stationsNearRange, usableSpans } from "./simulation/stationPlaces";
 import { renderFacilityPanel } from "./ui/facilityPanel";
+import { renderStationConstructionPanel } from "./ui/stationConstructionPanel";
 import { renderYardPanel, yardSummary, type YardUiState } from "./ui/yardPanel";
 
-type Tool = "track" | "station" | "placement";
+type Tool = "track" | "station" | "station-edit" | "placement";
 type AppMode = "map" | "construction" | "line" | "route" | "schedule" | "vehicleDuty" | "yard" | "facility" | "vehicle" | "management" | "statistics";
 
 const app = document.querySelector<HTMLDivElement>("#app");
@@ -66,7 +74,7 @@ app.innerHTML = `
   </section>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">R</span><div><strong>Rails on Rail</strong><small>鉄道計画</small></div></div>
-    <nav class="mode-tabs" aria-label="モード"><button data-mode="map">地図</button><button data-mode="construction" class="active">建設</button><button data-mode="line">路線・系統</button><button data-mode="route">経路</button><button data-mode="schedule">運行</button><button data-mode="vehicleDuty">運用</button><button data-mode="yard">操車</button><button data-mode="facility">施設</button><button data-mode="vehicle">車両</button><button data-mode="management" disabled>経営</button><button data-mode="statistics" disabled>統計</button></nav><div class="time-controls" aria-label="ゲーム内時間"><strong id="simulation-time">1900/01/01 06:00:00</strong><button id="time-toggle" title="時間を進行・一時停止 (Space)">▶</button><button data-time-speed="1">1×</button><button data-time-speed="60">60×</button><button data-time-speed="300">300×</button><button data-time-speed="1800">1800×</button></div><div class="topbar-actions"><button id="home-screen-open" title="ホームへ戻る">ホーム</button><button id="save-manager-open" title="セーブ管理">💾</button><button id="import-save" title="取込">📥</button><input id="import-file" type="file" accept="application/json,.json" hidden></div>
+    <nav class="mode-tabs" aria-label="モード"><button data-mode="map">地図</button><button data-mode="construction" class="active">建設</button><button data-mode="line">路線・系統</button><button data-mode="route">運行・経路</button><button data-mode="schedule">運行・ダイヤ</button><button data-mode="vehicleDuty">運用</button><button data-mode="yard">操車</button><button data-mode="facility">施設</button><button data-mode="vehicle">車両</button><button data-mode="management" disabled>経営</button><button data-mode="statistics" disabled>統計</button></nav><div class="time-controls" aria-label="ゲーム内時間"><strong id="simulation-time">1900/01/01 06:00:00</strong><button id="time-toggle" title="時間を進行・一時停止 (Space)">▶</button><button data-time-speed="1">1×</button><button data-time-speed="60">60×</button><button data-time-speed="300">300×</button><button data-time-speed="1800">1800×</button></div><div class="topbar-actions"><button id="home-screen-open" title="ホームへ戻る">ホーム</button><button id="save-manager-open" title="セーブ管理">💾</button><button id="import-save" title="取込">📥</button><input id="import-file" type="file" accept="application/json,.json" hidden></div>
     <div class="coordinates"><span>座標</span><strong id="coordinates">X 0 · Y 0</strong></div>
   </header>
   <main>
@@ -75,6 +83,8 @@ app.innerHTML = `
         <p class="eyebrow">建設</p>
         <button data-tool="track"><span>T</span><div><strong>線路を敷設</strong><small>線形区間を順番に確定</small></div></button>
         <button data-tool="station"><span>B</span><div><strong>駅を設置</strong><small>線路上に停車地点を作成</small></div></button>
+        <button data-tool="station-edit"><span>駅</span><div><strong>駅を編集</strong><small>停車範囲を伸縮・追加・削除</small></div></button>
+        <section id="station-construction-panel" class="complex-panel" hidden></section>
         <div id="station-scope-control" hidden><p class="eyebrow geometry-title">駅の対象</p><div class="geometry-switch"><button data-station-scope="single">一本のみ</button><button data-station-scope="bundle" class="active">束すべて</button></div></div>
         <div id="track-options">
         <p class="eyebrow geometry-title">線形</p>
@@ -117,7 +127,7 @@ app.innerHTML = `
         <div class="divider"></div>
         <p class="eyebrow">選択情報</p>
         <div id="selection" class="selection"><span>線路を選択していません</span></div>
-        <div class="group-actions" id="group-actions"><button id="group-create">束を作成</button><button id="group-add">束へ追加</button><button id="group-remove">束から外す</button><button id="group-dissolve">束を解体</button></div>
+        <div class="group-actions" id="group-actions"><button id="track-split">線路を分割</button><button id="group-create">束を作成</button><button id="group-add">束へ追加</button><button id="group-remove">束から外す</button><button id="group-dissolve">束を解体</button></div>
         <div class="station-actions" id="station-actions"><button id="station-rename">駅名変更</button><button id="station-extend">駅を延長</button><button id="station-merge">駅を統合</button><button id="station-delete" class="danger">駅を撤去</button></div>
         <section id="station-management" class="station-management" hidden></section>
         <div class="divider"></div>
@@ -132,8 +142,6 @@ app.innerHTML = `
           <small id="operation-summary">経路はありません</small>
         </div>
         <button id="delete" class="danger" disabled>選択した線路を撤去 <kbd>${shortcutLabel("selection.delete")}</kbd></button>
-        <div class="divider"></div>
-        <button id="clear" class="ghost full">マップを空にする</button>
       </div>
       <div id="yard-right-container" hidden></div><div id="fleet-right-container" hidden></div>
       <div id="line-right-container" hidden></div>
@@ -158,6 +166,17 @@ app.innerHTML = `
       <small>先に指定した二点間を、この駅の停車範囲として保存します。</small>
     </div>
     <div class="station-form-actions"><button id="station-editor-cancel" type="button">取消</button><button id="station-editor-save" type="button">確定</button></div>
+  </dialog>
+  <dialog id="station-part-delete-dialog" class="save-dialog station-dialog">
+    <form method="dialog" class="dialog-title"><strong>停車部分を削除</strong><button aria-label="閉じる">×</button></form>
+    <p id="station-part-delete-description"></p><p>この部分だけを削除する。停車場・他の部分・線路は残る。</p>
+    <div class="station-form-actions"><button id="station-part-delete-cancel">取消</button><button id="station-part-delete-confirm" class="danger">この部分を削除</button></div>
+  </dialog>
+  <dialog id="station-part-add-dialog" class="save-dialog station-dialog">
+    <form method="dialog" class="dialog-title"><strong>部分の追加先</strong><button aria-label="閉じる">×</button></form>
+    <p id="station-part-add-description"></p>
+    <label>追加する停車場<select id="station-part-add-target"></select></label>
+    <div class="station-form-actions"><button id="station-part-add-cancel">取消</button><button id="station-part-add-confirm">この停車場に追加</button></div>
   </dialog>
   <footer><span id="message">自由な場所から線路敷設を開始できます</span><span>無境界平面 · 単位 m</span></footer>
 `;
@@ -208,11 +227,23 @@ let hoverSnapTrackId: string | null = null;
 const selectedTrackIds = new Set<string>();
 let selectedStationId: string | null = null;
 let selectedStationComplexId: string | null = null;
-let selectedStationAreaId: string | null = null;
+let selectedPlaceId: string | null = null;
+const facilityIndexUiState: FacilityIndexUiState = createInitialFacilityIndexUiState();
 const selectedStationIds = new Set<string>();
 let pendingStationRange: { trackId: string; startPosition: Point; endPosition: Point } | null = null;
 let stationRangeStart: { trackId: string; position: Point } | null = null;
-let extendingStationId: string | null = null;
+interface StationStopDraft { stationId?: string; trackId: string; fixedM: number; sectionId?: string }
+let stationStopDraft: StationStopDraft | null = null;
+let pendingStopDelete: { stationId: string; sectionId: string } | null = null;
+// 追加先の停車場が未指定のまま確定した範囲。分岐をまたぐ指定では線路ごとに分かれる。
+let pendingStopAdd: TrackRange[] | null = null;
+// 選択ツールの左ドラッグで矩形を囲む範囲選択。押した位置を覚え、
+// 一定以上動いたら矩形を出す。動かさずに離せば従来どおりの単体選択である。
+// 線路の分割で、位置のクリック待ち。選んだ線路の上をクリックするとそこで分ける。
+let trackSplitTrackId: string | null = null;
+let selectionPress: { screen: Point; additive: boolean } | null = null;
+let selectionBox: { start: Point; current: Point } | null = null;
+const SELECTION_DRAG_THRESHOLD_PX = 4;
 let editingStationId: string | null = null;
 let dragging = false;
 let dragStart: Point | null = null;
@@ -235,6 +266,7 @@ let placementPreviewState: PlacementPreviewState | null = null;
 const toolText: Record<Tool, [string, string]> = {
   track: ["線路を敷設", "直線は2点、曲線は始点・初期方向・各区間終点を指定します"],
   station: ["駅を設置", "線路上の二点を指定します。対象は左側で一本または束全体へ切り替えられます"],
+  "station-edit": ["駅を編集", "端をクリックして伸縮、線路上の二点で部分追加（分岐をまたいでよい）、部分をダブルクリックして削除します"],
   placement: ["駅へ配置", "駅の停車範囲内の線路をクリックして配置します。<kbd>R</kbd> キーで配置向きを反転。"],
 };
 
@@ -242,9 +274,12 @@ function viewport(): Viewport {
   return { width: canvas.width, height: canvas.height };
 }
 
-function eventPoint(event: PointerEvent | WheelEvent): Point {
+function eventPoint(event: Pick<MouseEvent, "clientX" | "clientY">): Point {
   const rect = canvas.getBoundingClientRect();
-  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+  return {
+    x: (event.clientX - rect.left) * canvas.width / rect.width,
+    y: (event.clientY - rect.top) * canvas.height / rect.height,
+  };
 }
 
 function findStraightConnectionSnap(point: Point, maxDistance: number) {
@@ -257,10 +292,12 @@ function findStraightConnectionSnap(point: Point, maxDistance: number) {
   return offset <= 0.01 && cross <= 0.01 ? endpoint : null;
 }
 
+let lastAllocationReport = "";
 function dispatch(command: MapCommand): boolean {
   try {
     const result = executeCommand(state, command);
     state = result.state;
+    if (result.allocationReport) lastAllocationReport = result.message;
     showMessage(result.message);
   } catch (error) {
     showMessage(error instanceof Error ? error.message : "操作に失敗しました", true);
@@ -271,13 +308,15 @@ function dispatch(command: MapCommand): boolean {
   return true;
 }
 
-const toolCursors: Record<Tool, string> = { track: "crosshair", station: "crosshair", placement: "crosshair" };
+const toolCursors: Record<Tool, string> = { track: "crosshair", station: "crosshair", "station-edit": "default", placement: "crosshair" };
 
 function setTool(next: Tool | null): void {
-  if (next !== "station") {
+  clearStationClick();
+  if (next !== "station-edit") stationStopDraft = null;
+  if (next !== "station" && next !== "station-edit") {
     stationRangeStart = null;
-    extendingStationId = null;
   }
+  if (next === "station-edit") stationRangeStart = null;
   if (next !== "placement") {
     placementOrientationToggle = false;
     placementPreviewState = null;
@@ -310,6 +349,12 @@ function setTool(next: Tool | null): void {
 }
 
 function setMode(next: AppMode): void {
+  // 駅を選んだまま建設へ入ったら、その駅の編集から始める。視点は動かさない。
+  // 複数選択も持ち越す。統合・撤去は選択した駅に対して行うためである。
+  const carriedStationIds = next === "construction"
+    ? [...new Set([selectedStationId, selectedPlaceId, ...selectedStationIds])]
+      .filter((id): id is string => Boolean(id) && state.stations.some((station) => station.id === id))
+    : [];
   appMode = next;
   setTool(null);
   resetTransientState();
@@ -328,6 +373,14 @@ function setMode(next: AppMode): void {
     "yard",
     "vehicle",
   ].includes(next);
+  if (carriedStationIds.length) {
+    selectedStationId = carriedStationIds[0];
+    selectedStationIds.clear();
+    for (const id of carriedStationIds) selectedStationIds.add(id);
+    selectedPlaceId = carriedStationIds[0];
+    setTool("station-edit");
+    return;
+  }
   updateUi();
 }
 
@@ -370,11 +423,23 @@ function undoPoint(): void {
 }
 
 function cancelDraft(): void {
-  if (stationRangeStart || extendingStationId) {
-    stationRangeStart = null;
-    extendingStationId = null;
-    showMessage("駅範囲の指定を取り消しました");
+  if (trackSplitTrackId) {
+    trackSplitTrackId = null;
+    showMessage("線路の分割を取り消しました");
     updateUi();
+    return;
+  }
+  if (stationStopDraft) {
+    stationStopDraft = null;
+    setTool("station-edit");
+    showMessage("停車範囲の変更を取り消しました");
+    return;
+  }
+  if (stationRangeStart) {
+    stationRangeStart = null;
+    showMessage("駅範囲の指定を取り消しました");
+    if (tool === "station-edit") setTool("station-edit");
+    else updateUi();
     return;
   }
   if (draftPoints.length === 0) return;
@@ -393,7 +458,12 @@ function cancelDraft(): void {
 }
 
 function resetTransientState(): void {
-  selectedStationComplexId = null; selectedStationAreaId = null;
+  stationStopDraft = null;
+  pendingStopDelete = null;
+  pendingStopAdd = null;
+  required<HTMLDialogElement>("#station-part-delete-dialog").close();
+  required<HTMLDialogElement>("#station-part-add-dialog").close();
+  selectedStationComplexId = null; selectedPlaceId = null;
   required<HTMLElement>("#complex-panel").dataset.signature = "";
   document.querySelector(".map-bookmarks")?.remove();
   document.title = "Rails on Rail";
@@ -416,7 +486,7 @@ function resetTransientState(): void {
   selectedRouteId = null;
   pendingStationRange = null;
   stationRangeStart = null;
-  extendingStationId = null;
+  trackSplitTrackId = null;
 }
 
 function readSaveSlots(): SyncedSaveSlot[] {
@@ -551,32 +621,117 @@ function downloadSave(save: SaveSlot): void {
   window.setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-function selectAt(screenPoint: Point, additive = false): void {
-  const world = screenToWorld(screenPoint, camera, viewport());
-  // 折りたたみ表示中のグループは、所属駅部品の代わりに一つの部品として選ぶ。
-  const complex = [...collapsedStationComplexes(state, camera)]
-    .map(([id, bounds]) => ({ id, distance: Math.hypot(bounds.center.x - world.x, bounds.center.y - world.y) }))
-    .filter((item) => item.distance <= 16 / camera.zoom)
-    .sort((first, second) => first.distance - second.distance)[0];
-  if (complex) {
-    const group = state.stationComplexes.find((g) => g.id === complex.id)!;
-    focusStationComplex(complex.id, undefined, true);
-    showMessage(appMode === "facility" ? `${group.name}を選択しました。拡大すると所属する駅部品が見える` : `${group.name}を選択しました。「施設」タブで区分を編集できる`);
-    return;
-  }
+/** 地図上のその位置にある停車場。印の近傍と、停車区間の帯の上を同じ判定で拾う。 */
+function stationNear(world: Point): Station | undefined {
   const nearestTrack = findNearestTrackPoint(state, world, 12 / camera.zoom);
-  const station = state.stations
+  return state.stations
     .map((item) => {
       const markerDistance = Math.hypot(item.position.x - world.x, item.position.y - world.y);
-      const stopPoint = nearestTrack ? item.stopPoints.find((stop) => stop.trackId === nearestTrack.trackId) : undefined;
+      const stopPoint = nearestTrack ? item.sections.find((section) => section.trackId === nearestTrack.trackId) : undefined;
       const distanceOnTrack = nearestTrack && stopPoint
         ? distanceAlongPathAtPoint(sampleTrack(state.tracks.find((track) => track.id === nearestTrack.trackId)!), nearestTrack.centerPoint)
         : null;
-      const rangeHit = stopPoint && distanceOnTrack !== null && distanceOnTrack >= stopPoint.startDistanceM - 0.01 && distanceOnTrack <= stopPoint.endDistanceM + 0.01;
+      const rangeHit = stopPoint && distanceOnTrack !== null && distanceOnTrack >= stopPoint.startM - 0.01 && distanceOnTrack <= stopPoint.endM + 0.01;
       return { item, distance: rangeHit ? nearestTrack!.distance : markerDistance };
     })
     .filter((item) => item.distance <= 14 / camera.zoom)
     .sort((first, second) => first.distance - second.distance)[0]?.item;
+}
+
+/** 折りたたみ表示中の駅グループ。拡大していない間はグループが一つの部品になる。 */
+function collapsedComplexNear(world: Point): string | undefined {
+  return [...collapsedStationComplexes(state, camera)]
+    .map(([id, bounds]) => ({ id, distance: Math.hypot(bounds.center.x - world.x, bounds.center.y - world.y) }))
+    .filter((item) => item.distance <= 16 / camera.zoom)
+    .sort((first, second) => first.distance - second.distance)[0]?.id;
+}
+
+/** 停車地点の並びから運行名を仮に付け直す。手で直した名前は上書きしない。 */
+function refreshAutoOperationName(): void {
+  if (routeUiState.draftNameIsAuto === false) return;
+  routeUiState.draftNameIsAuto = true;
+  routeUiState.draftName = autoOperationName(state, routeUiState.draftStops, routeUiState.editingRouteId);
+}
+
+/** 停車地点を末尾へ足す。番線は直前の地点から到達できるものを選び、必要なら直前の番線も直す。 */
+function appendRouteStop(station: Station): boolean {
+  const chosen = resolveAppendedStop(state, routeUiState.draftStops, station);
+  if (!chosen) return false;
+  if (chosen.previousSection) {
+    const previous = routeUiState.draftStops.at(-1)!;
+    const previousStation = state.stations.find((item) => item.id === previous.stationId);
+    previous.trackId = chosen.previousSection.trackId;
+    previous.sectionId = chosen.previousSection.id;
+    showMessage(`${previousStation?.name ?? "直前の地点"}の番線を線路${chosen.previousSection.trackId.replace("track-", "")}へ直しました（${station.name}へ繋がる番線）`);
+  }
+  routeUiState.draftStops.push({ stationId: station.id, trackId: chosen.section.trackId, sectionId: chosen.section.id, commercialType: "stop", dwellSeconds: 30 });
+  return true;
+}
+
+/**
+ * 運行の作成・編集中に地図を押したときの停車地点追加。
+ * 駅グループを押した場合は、そのグループの旅客停車場（なければ所属停車場）のうち
+ * 押した位置に近いものを足す。停車区間が無い停車場は停車地点にできない。
+ */
+function addRouteStopAt(screenPoint: Point): boolean {
+  if (appMode !== "route" || !(routeUiState.isCreatingRoute || routeUiState.editingRouteId)) return false;
+  const world = screenToWorld(screenPoint, camera, viewport());
+  const complexId = collapsedComplexNear(world);
+  let station = complexId ? undefined : stationNear(world);
+  if (complexId) {
+    const members = state.stations.filter((item) => item.complexId === complexId && item.sections.length);
+    const platforms = members.filter((item) => item.role === "platform");
+    station = (platforms.length ? platforms : members)
+      .map((item) => ({ item, distance: Math.hypot(item.position.x - world.x, item.position.y - world.y) }))
+      .sort((first, second) => first.distance - second.distance)[0]?.item;
+    if (!station) { showMessage("この駅グループには停車区間のある停車場がありません", true); return true; }
+  }
+  if (!station) return false;
+  if (!station.sections.length) { showMessage(`${station.name}は停車区間が未確定のため停車地点にできません`, true); return true; }
+  if (!appendRouteStop(station)) { showMessage(`${station.name}に使える停車区間がありません`, true); return true; }
+  refreshAutoOperationName();
+  const added = routeUiState.draftStops.at(-1)!;
+  showMessage(`${station.name}（線路${(added.trackId ?? "").replace("track-", "")}）を${routeUiState.draftStops.length}番目の停車地点に追加しました`);
+  updateUi();
+  return true;
+}
+
+/** 矩形に掛かった線路と停車場を選ぶ。Shiftを押していれば今の選択へ足す。 */
+function applyBoxSelection(box: { start: Point; current: Point }, additive: boolean): void {
+  const view = viewport();
+  const found = selectWithinBox(state, normalizeBox(box.start, box.current), (point) => worldToScreen(point, camera, view));
+  if (!additive) { selectedTrackIds.clear(); selectedStationIds.clear(); selectedStationId = null; }
+  for (const id of found.trackIds) selectedTrackIds.add(id);
+  for (const id of found.stationIds) selectedStationIds.add(id);
+  if (found.stationIds.length) selectedStationId = found.stationIds.at(-1)!;
+  selectedStationComplexId = null;
+  if (appMode === "facility") selectedPlaceId = selectedStationId;
+  const parts = [found.trackIds.length ? `線路${found.trackIds.length}本` : "", found.stationIds.length ? `停車場${found.stationIds.length}件` : ""].filter(Boolean);
+  showMessage(parts.length ? `${parts.join("・")}を選択しました` : "範囲に何もありませんでした");
+  // 建設タブで停車場を選んだ状態は駅を編集の状態にする（単体選択と揃える）。
+  if (appMode === "construction" && tool !== "station-edit" && selectedStationIds.size > 0) { setTool("station-edit"); return; }
+  updateUi();
+}
+
+function selectAt(screenPoint: Point, additive = false): void {
+  const world = screenToWorld(screenPoint, camera, viewport());
+  if (appMode === "facility") {
+    const collapsed = collapsedStationComplexes(state, camera);
+    const special = state.specialFacilities
+      .filter((f) => (!(f.complexId && collapsed.has(f.complexId)) || f.id === selectedPlaceId) && (!selectedStationComplexId || f.complexId === selectedStationComplexId))
+      .map((facility) => ({ facility, distance: Math.hypot(facility.position.x - world.x, facility.position.y - world.y) }))
+      .filter((hit) => hit.distance <= 12 / camera.zoom).sort((a, b) => a.distance - b.distance)[0]?.facility;
+    if (special) { focusPlace(special.id); return; }
+  }
+  // 折りたたみ表示中のグループは、所属駅部品の代わりに一つの部品として選ぶ。
+  const complexId = collapsedComplexNear(world);
+  if (complexId) {
+    const group = state.stationComplexes.find((g) => g.id === complexId)!;
+    focusStationComplex(complexId, undefined, true);
+    showMessage(appMode === "facility" ? `${group.name}を選択しました。拡大すると所属する駅部品が見える` : `${group.name}を選択しました。「施設」タブで区分を編集できる`);
+    return;
+  }
+  const station = stationNear(world);
   if (station) {
     selectedTrackIds.clear();
     if (!additive) selectedStationIds.clear();
@@ -584,12 +739,23 @@ function selectAt(screenPoint: Point, additive = false): void {
     else selectedStationIds.add(station.id);
     selectedStationId = station.id;
     if (!selectedStationIds.has(station.id)) selectedStationId = [...selectedStationIds].at(-1) ?? null;
+    if (appMode === "facility") {
+      selectedStationComplexId = null;
+      selectedPlaceId = selectedStationId;
+    }
     showMessage(selectedStationIds.size > 0 ? `${selectedStationIds.size}駅を選択しました` : "選択を解除しました");
+    // 建設タブで停車場を選んだ状態は、そのまま駅を編集している状態にする。
+    if (appMode === "construction" && tool !== "station-edit" && selectedStationIds.size > 0) {
+      stationEditActivatedByClick = true;
+      setTool("station-edit");
+      return;
+    }
     updateUi();
     return;
   }
   const trackId = findNearestTrackPoint(state, world, 12 / camera.zoom)?.trackId ?? null;
   selectedStationId = null;
+  if (appMode === "facility") selectedPlaceId = null;
   selectedStationIds.clear();
   if (!additive) selectedTrackIds.clear();
   if (trackId) {
@@ -598,6 +764,10 @@ function selectAt(screenPoint: Point, additive = false): void {
   }
   showMessage(selectedTrackIds.size > 0 ? `${selectedTrackIds.size}本の線路を選択しました` : "選択を解除しました");
   updateUi();
+}
+
+function formatSpanM(distanceM: number): string {
+  return distanceM < 1000 ? `${distanceM.toFixed(0)} m` : `${(distanceM / 1000).toFixed(1)} km`;
 }
 
 function distanceAlongPathAtPoint(path: Point[], point: Point): number {
@@ -625,8 +795,16 @@ function distanceAlongPathAtPoint(path: Point[], point: Point): number {
 
 function deleteSelected(): void {
   if (appMode !== "construction") return;
+  if (tool === "station-edit" && selectedStationIds.size === 0) return;
   if (selectedStationIds.size > 0) {
-    for (const stationId of selectedStationIds) state = executeCommand(state, { type: "station.delete", stationId }).state;
+    try {
+      let next = state;
+      for (const stationId of selectedStationIds) next = executeCommand(next, { type: "station.delete", stationId }).state;
+      state = next;
+    } catch (error) {
+      showMessage(error instanceof Error ? error.message : "駅を撤去できません", true);
+      return;
+    }
     showMessage(`${selectedStationIds.size}駅を撤去しました`);
     selectedStationIds.clear();
     selectedStationId = null;
@@ -675,10 +853,112 @@ function saveStationEditor(): void {
 
 function startExtendingSelectedStation(): void {
   if (!selectedStationId) return;
-  extendingStationId = selectedStationId;
+  const section = state.stations.find((s) => s.id === selectedStationId)?.sections[0];
+  if (!section) return;
   stationRangeStart = null;
-  setTool("station");
-  showMessage("延長後の駅端を同じ線路上でクリックしてください");
+  stationStopDraft = { stationId: selectedStationId, trackId: section.trackId, sectionId: section.id, fixedM: section.startM };
+  setTool("station-edit");
+  showMessage("同じ線路上で、新しい端の位置をクリックしてください（短縮も可能）");
+}
+
+function hitStationPart(world: Point, stationId?: string): { station: Station; section: StationSection; endpoint?: "start" | "end" } | null {
+  const stations = state.stations.filter((s) => !stationId || s.id === stationId);
+  const ends = stations.flatMap((station) => station.sections.flatMap((section) => (["start", "end"] as const).map((endpoint) => {
+    const position = yardPoint(state, section.trackId, endpoint === "start" ? section.startM : section.endM);
+    return { station, section, endpoint, distance: Math.hypot(world.x - position.x, world.y - position.y) };
+  })));
+  const end = ends.filter((item) => item.distance <= 9 / camera.zoom).sort((a, b) => a.distance - b.distance)[0];
+  if (end) return end;
+  const nearest = findNearestTrackPoint(state, world, 9 / camera.zoom);
+  if (!nearest) return null;
+  const track = state.tracks.find((t) => t.id === nearest.trackId)!;
+  const distance = distanceAlongPathAtPoint(sampleTrack(track), nearest.centerPoint);
+  for (const station of stations) {
+    const section = station.sections.find((item) => item.trackId === track.id && distance >= item.startM && distance <= item.endM);
+    if (section) return { station, section };
+  }
+  return null;
+}
+
+function editStationAt(screen: Point, additive: boolean): void {
+  const world = screenToWorld(screen, camera, viewport());
+  if (stationStopDraft) {
+    const draft = stationStopDraft;
+    // 2点目は線路の上を外してもよい。近い線路が無ければ、指定を始めた線路へ落とす。
+    const snap = findNearestTrackPoint(state, world, 12 / camera.zoom);
+    const targetTrackId = snap?.trackId ?? draft.trackId;
+    const targetPoint = snap?.centerPoint ?? world;
+    const distance = distanceAlongPathAtPoint(sampleTrack(state.tracks.find((t) => t.id === targetTrackId)!), targetPoint);
+    // 伸縮は元の停車区間の線路の上だけで行う。別の線路をクリックしたら、
+    // 伸縮をやめてその線路で新しい部分の指定を始める。
+    if (draft.sectionId && targetTrackId !== draft.trackId) {
+      stationStopDraft = { stationId: draft.stationId, trackId: targetTrackId, fixedM: distance };
+      showMessage(`伸縮をやめ、線路 ${targetTrackId.replace("track-", "")} で新しい部分の指定を始めました。反対側の端をクリックしてください`);
+      updateUi();
+      return;
+    }
+    // 部分の追加は分岐をまたいでよい。またいだ線路の数だけ停車区間へ分ける。
+    let ranges: TrackRange[];
+    try {
+      ranges = sectionRangesBetween(state, { trackId: draft.trackId, distanceM: draft.fixedM }, { trackId: targetTrackId, distanceM: distance });
+    } catch {
+      // 繋がっていない線路をクリックした場合は拒否せず、その線路で指定し直す。
+      stationStopDraft = { stationId: draft.stationId, trackId: targetTrackId, fixedM: distance };
+      showMessage(`線路 ${draft.trackId.replace("track-", "")} とは繋がっていないため、線路 ${targetTrackId.replace("track-", "")} で指定し直しました。反対側の端をクリックしてください`);
+      updateUi();
+      return;
+    }
+    const total = ranges.reduce((sum, range) => sum + (range.endM - range.startM), 0);
+    if (total < 1) { showMessage("停車区間は1 m以上にしてください", true); return; }
+    const label = ranges.length > 1 ? `線路 ${ranges.map((r) => r.trackId.replace("track-", "")).join("・")}（${ranges.length}区間）、合計${total.toFixed(1)} m` : `線路 ${ranges[0].trackId.replace("track-", "")}、${total.toFixed(1)} m`;
+    if (!draft.stationId) {
+      pendingStopAdd = ranges;
+      const select = required<HTMLSelectElement>("#station-part-add-target");
+      // 距離順の基準は最長の区間（停車場の代表点と同じ取り方）。
+      const representative = ranges.reduce((a, b) => (a.endM - a.startM >= b.endM - b.startM ? a : b));
+      select.replaceChildren(new Option("追加先の停車場を選択", ""), ...stationsNearRange(state, representative).map(({ station, distanceM }) => new Option(`${station.name}（${formatSpanM(distanceM)}）`, station.id)));
+      required("#station-part-add-description").textContent = `${label}の部分の追加先を選んでください。近い順に並べています。`;
+      required<HTMLDialogElement>("#station-part-add-dialog").showModal();
+      return;
+    }
+    const success = draft.sectionId
+      ? dispatch({ type: "station.section.resize", stationId: draft.stationId, sectionId: draft.sectionId, startM: ranges[0].startM, endM: ranges[0].endM })
+      : dispatch({ type: "station.section.add", stationId: draft.stationId, ranges });
+    if (success) { stationStopDraft = null; updateUi(); }
+    return;
+  }
+  const hit = hitStationPart(world);
+  if (hit) {
+    if (additive) { selectAt(screen, true); return; }
+    selectedStationId = hit.station.id;
+    selectedStationIds.clear(); selectedStationIds.add(hit.station.id);
+    selectedTrackIds.clear(); selectedStationComplexId = null; selectedPlaceId = hit.station.id;
+    if (hit.endpoint) {
+      stationStopDraft = { stationId: hit.station.id, sectionId: hit.section.id, trackId: hit.section.trackId, fixedM: hit.endpoint === "start" ? hit.section.endM : hit.section.startM };
+      showMessage("同じ線路上で新しい端をクリックしてください。Escapeで取消");
+    }
+    updateUi();
+    return;
+  }
+  const snap = findNearestTrackPoint(state, world, 12 / camera.zoom);
+  if (snap && !additive && state.stations.length) {
+    const distance = distanceAlongPathAtPoint(sampleTrack(state.tracks.find((t) => t.id === snap.trackId)!), snap.centerPoint);
+    stationStopDraft = { stationId: selectedStationId ?? undefined, trackId: snap.trackId, fixedM: distance };
+    showMessage("追加する部分の反対側の端をクリックしてください。分岐をまたぐと線路ごとの停車区間に分かれます");
+    updateUi();
+  } else selectAt(screen, additive);
+}
+
+function openStationConstruction(stationId: string): void {
+  if (!state.stations.some((s) => s.id === stationId)) return;
+  setMode("construction");
+  focusPlace(stationId);
+  setTool("station-edit");
+}
+
+function openStationFacility(stationId: string): void {
+  setMode("facility");
+  focusPlace(stationId);
 }
 
 function mergeSelectedStations(): void {
@@ -695,7 +975,7 @@ function createRouteFromSelectedStations(): void {
   if (stationIds.length < 2) return showMessage("停車順に2駅以上を選択してください", true);
   const names = stationIds.map((id) => state.stations.find((station) => station.id === id)?.name ?? id);
   if (!dispatch({ type: "route.create", name: names.join(" → "), stationIds })) return;
-  selectedRouteId = Object.keys(state.operationRoutes).at(-1) ?? null;
+  selectedRouteId = Object.keys(state.operations).at(-1) ?? null;
   updateUi();
 }
 
@@ -749,7 +1029,7 @@ function updatePlacementPreview(rawWorld: Point): void {
     placementPreviewState = null;
     return;
   }
-  const formation = state.fleet.formations.find((f) => f.id === fleetUiState.selectedFormationId);
+  const formation = getRuntimeFormation(state.fleet, fleetUiState.selectedFormationId ?? "");
   if (!formation || formation.vehicles.length === 0) {
     placementPreviewState = null;
     return;
@@ -784,10 +1064,10 @@ function updatePlacementPreview(rawWorld: Point): void {
     traversed += segLen;
   }
   let foundStation: typeof state.stations[0] | null = null;
-  let foundStopPoint: typeof state.stations[0]["stopPoints"][0] | null = null;
+  let foundStopPoint: StationSection | null = null;
 
   for (const st of state.stations) {
-    const sp = st.stopPoints.find((s) => s.trackId === track.id && distanceM >= s.startDistanceM - 0.001 && distanceM <= s.endDistanceM + 0.001);
+    const sp = st.sections.find((section) => section.trackId === track.id && distanceM >= section.startM - 0.001 && distanceM <= section.endM + 0.001);
     if (sp) {
       foundStation = st;
       foundStopPoint = sp;
@@ -814,7 +1094,7 @@ function updatePlacementPreview(rawWorld: Point): void {
   }
 
   const { lengthM: formationLengthM } = getFormationLengthM(state.fleet, formation);
-  const stationCenterM = (foundStopPoint.startDistanceM + foundStopPoint.endDistanceM) / 2;
+  const stationCenterM = (foundStopPoint.startM + foundStopPoint.endM) / 2;
   const baseOrient: Orientation = distanceM >= stationCenterM ? "forward" : "reversed";
   const orientation: Orientation = placementOrientationToggle ? (baseOrient === "forward" ? "reversed" : "forward") : baseOrient;
 
@@ -879,6 +1159,11 @@ canvas.addEventListener("pointermove", (event) => {
   }
   required("#coordinates").textContent = `X ${Math.round(pointerWorld.x)} · Y ${Math.round(pointerWorld.y)}`;
   updateCurveMetrics();
+  if (selectionPress && !selectionBox && Math.hypot(screen.x - selectionPress.screen.x, screen.y - selectionPress.screen.y) >= SELECTION_DRAG_THRESHOLD_PX) {
+    selectionBox = { start: selectionPress.screen, current: screen };
+  } else if (selectionBox) {
+    selectionBox = { ...selectionBox, current: screen };
+  }
   if (dragging && dragStart && cameraStart) {
     const sdx = (screen.x - dragStart.x) / camera.zoom;
     const sdy = (screen.y - dragStart.y) / camera.zoom;
@@ -901,6 +1186,7 @@ canvas.addEventListener("pointerleave", () => {
 });
 
 canvas.addEventListener("pointerdown", (event) => {
+  stationEditActivatedByClick = false;
   const screen = eventPoint(event);
   if (event.button === 1 || event.button === 2) {
     dragging = true;
@@ -911,6 +1197,9 @@ canvas.addEventListener("pointerdown", (event) => {
     return;
   }
   if (event.button !== 0) return;
+  if (tool === "station-edit") {
+    return;
+  }
   if (tool === "placement") {
     if (placementPreviewState && placementPreviewState.isValid) {
       const ok = dispatch({
@@ -985,38 +1274,112 @@ canvas.addEventListener("pointerdown", (event) => {
   } else if (tool === "station") {
     const rawWorld = screenToWorld(screen, camera, viewport());
     const snap = findNearestTrackPoint(state, rawWorld, 12 / camera.zoom);
-    if (!snap) showMessage("駅は線路上へ設置してください", true);
-    else if (extendingStationId) {
-      const station = state.stations.find((item) => item.id === extendingStationId);
-      const stopPoint = station?.stopPoints[0];
-      if (!stopPoint || stopPoint.trackId !== snap.trackId) showMessage("既存駅と同じ線路上を指定してください", true);
-      else {
-        dispatch({ type: "station.extend", stationId: station.id, trackId: snap.trackId, position: snap.centerPoint });
-        extendingStationId = null;
-      }
-    } else if (!stationRangeStart) {
+    // 2点目は線路の上を外してもよい。指定を始めた線路へ落とす。
+    if (!snap && stationRangeStart) {
+      const track = state.tracks.find((t) => t.id === stationRangeStart!.trackId)!;
+      const path = sampleTrack(track);
+      const projected = pointAtTrackDistance(state, track.id, distanceAlongPathAtPoint(path, rawWorld));
+      openStationCreation(stationRangeStart.trackId, stationRangeStart.position, projected);
+      stationRangeStart = null;
+    }
+    else if (!snap) showMessage("駅は線路上へ設置してください", true);
+    else if (!stationRangeStart) {
       stationRangeStart = { trackId: snap.trackId, position: { ...snap.centerPoint } };
       showMessage("駅の反対側の端を同じ線路上でクリックしてください");
-    } else if (stationRangeStart.trackId !== snap.trackId) showMessage("駅の両端は同じ線路上で指定してください", true);
+    } else if (stationRangeStart.trackId !== snap.trackId) {
+      // 別の線路をクリックしたら、その線路で指定し直す。
+      stationRangeStart = { trackId: snap.trackId, position: { ...snap.centerPoint } };
+      showMessage(`線路 ${snap.trackId.replace("track-", "")} で指定し直しました。反対側の端を同じ線路上でクリックしてください`);
+    }
     else {
       openStationCreation(snap.trackId, stationRangeStart.position, snap.centerPoint);
       stationRangeStart = null;
     }
-  } else {
-    // tool === null: デフォルト選択
-    selectAt(screen, event.shiftKey);
+  } else if (trackSplitTrackId) {
+    const world = screenToWorld(screen, camera, viewport());
+    const track = state.tracks.find((item) => item.id === trackSplitTrackId);
+    if (!track) { trackSplitTrackId = null; }
+    else {
+      const distanceM = distanceAlongPathAtPoint(sampleTrack(track), world);
+      if (dispatch({ type: "track.split", trackId: track.id, distanceM })) trackSplitTrackId = null;
+    }
+  } else if (!addRouteStopAt(screen)) {
+    // tool === null: 単体選択か範囲選択か、離すまで決めない。
+    selectionPress = { screen, additive: event.shiftKey };
+    canvas.setPointerCapture(event.pointerId);
   }
   updateUi();
 });
 
 canvas.addEventListener("pointerup", (event) => {
+  if (selectionPress) {
+    const press = selectionPress, box = selectionBox;
+    selectionPress = null; selectionBox = null;
+    if (box) applyBoxSelection(box, press.additive);
+    else selectAt(press.screen, press.additive);
+    updateUi();
+  }
   dragging = false;
   dragStart = null;
   cameraStart = null;
   canvas.style.cursor = tool !== null ? toolCursors[tool] : "default";
   if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
 });
-canvas.addEventListener("pointercancel", () => { dragging = false; dragStart = null; cameraStart = null; canvas.style.cursor = tool !== null ? toolCursors[tool] : "default"; });
+canvas.addEventListener("pointercancel", () => { selectionPress = null; selectionBox = null; dragging = false; dragStart = null; cameraStart = null; canvas.style.cursor = tool !== null ? toolCursors[tool] : "default"; });
+// 選択で「駅を編集」へ切り替わった直後は、同じクリックを編集として扱わない。
+// 切り替えは pointerdown で起き、同じ操作の click が続くため、
+// そのまま流すと駅の選択と新しい停車区間の指定開始が一度に起きてしまう。
+let stationEditActivatedByClick = false;
+let queuedStationClick: (() => void) | null = null;
+let stationClickTimer: ReturnType<typeof setTimeout> | null = null;
+function clearStationClick(): void {
+  if (stationClickTimer !== null) clearTimeout(stationClickTimer);
+  stationClickTimer = null; queuedStationClick = null;
+}
+canvas.addEventListener("click", (event) => {
+  // このクリックで駅を選んで編集へ入った場合は、選択だけで終える。
+  const activatedByThisClick = stationEditActivatedByClick;
+  stationEditActivatedByClick = false;
+  if (activatedByThisClick) return;
+  if (tool !== "station-edit" || event.button !== 0) return;
+  if (event.detail > 1) { clearStationClick(); return; }
+  const previous = queuedStationClick; clearStationClick(); previous?.();
+  const screen = eventPoint(event), additive = event.shiftKey;
+  // 既存部分の単クリックを少し待ち、ダブルクリックを伸縮確定として扱わない。
+  if (hitStationPart(screenToWorld(screen, camera, viewport()))) {
+    queuedStationClick = () => { if (tool === "station-edit") editStationAt(screen, additive); };
+    stationClickTimer = setTimeout(() => { const action = queuedStationClick; clearStationClick(); action?.(); }, 300);
+  } else editStationAt(screen, additive);
+});
+canvas.addEventListener("dblclick", (event) => {
+  if (tool !== "station-edit" || event.button !== 0) return;
+  clearStationClick();
+  stationStopDraft = null;
+  const hit = hitStationPart(screenToWorld(eventPoint(event), camera, viewport()));
+  if (!hit) { updateUi(); return; }
+  selectedStationId = hit.station.id; selectedStationIds.clear(); selectedStationIds.add(hit.station.id);
+  pendingStopDelete = { stationId: hit.station.id, sectionId: hit.section.id };
+  required("#station-part-delete-description").textContent = `「${hit.station.name}」の線路 ${hit.section.trackId.replace("track-", "")}、${(hit.section.endM-hit.section.startM).toFixed(1)} mの停車区間を削除しますか？`;
+  updateUi();
+  required<HTMLDialogElement>("#station-part-delete-dialog").showModal();
+});
+required("#station-part-delete-cancel").addEventListener("click", () => required<HTMLDialogElement>("#station-part-delete-dialog").close());
+required("#station-part-delete-confirm").addEventListener("click", () => {
+  if (pendingStopDelete && dispatch({ type: "station.section.delete", ...pendingStopDelete })) required<HTMLDialogElement>("#station-part-delete-dialog").close();
+});
+required("#station-part-delete-dialog").addEventListener("close", () => { pendingStopDelete = null; });
+required("#station-part-add-cancel").addEventListener("click", () => required<HTMLDialogElement>("#station-part-add-dialog").close());
+required("#station-part-add-confirm").addEventListener("click", () => {
+  const stationId = required<HTMLSelectElement>("#station-part-add-target").value;
+  if (!stationId || !pendingStopAdd) { showMessage("追加先の停車場を選択してください", true); return; }
+  if (dispatch({ type: "station.section.add", stationId, ranges: pendingStopAdd })) {
+    selectedStationId = stationId; selectedStationIds.clear(); selectedStationIds.add(stationId);
+    stationStopDraft = null;
+    required<HTMLDialogElement>("#station-part-add-dialog").close();
+    updateUi();
+  }
+});
+required("#station-part-add-dialog").addEventListener("close", () => { pendingStopAdd = null; stationStopDraft = null; updateUi(); });
 canvas.addEventListener("contextmenu", (event) => event.preventDefault());
 canvas.addEventListener("wheel", (event) => {
   event.preventDefault();
@@ -1051,6 +1414,13 @@ required("#finish").addEventListener("click", finishTrack);
 required("#undo").addEventListener("click", undoPoint);
 required("#cancel").addEventListener("click", cancelDraft);
 required("#delete").addEventListener("click", deleteSelected);
+required("#track-split").addEventListener("click", () => {
+  const [trackId] = [...selectedTrackIds];
+  if (selectedTrackIds.size !== 1 || !trackId) { showMessage("分割する線路を1本だけ選んでください", true); return; }
+  trackSplitTrackId = trackId;
+  showMessage(`線路 ${trackId.replace("track-", "")} の分割位置をクリックしてください。Escapeで取消`);
+  updateUi();
+});
 required("#group-create").addEventListener("click", createGroupFromSelection);
 required("#group-add").addEventListener("click", addSelectionToGroup);
 required("#group-remove").addEventListener("click", removeSelectionFromGroups);
@@ -1065,7 +1435,6 @@ required<HTMLSelectElement>("#route-select").addEventListener("change", (event) 
 required("#station-editor-save").addEventListener("click", saveStationEditor);
 required("#station-editor-cancel").addEventListener("click", () => required<HTMLDialogElement>("#station-editor").close());
 required<HTMLInputElement>("#station-name").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); saveStationEditor(); } });
-required("#clear").addEventListener("click", () => { dispatch({ type: "map.clear" }); resetTransientState(); });
 required("#zoom-in").addEventListener("click", () => { camera = zoomAt(camera, { x: canvas.width / 2, y: canvas.height / 2 }, camera.zoom * 1.25, viewport()); updateUi(); });
 required("#zoom-out").addEventListener("click", () => { camera = zoomAt(camera, { x: canvas.width / 2, y: canvas.height / 2 }, camera.zoom / 1.25, viewport()); updateUi(); });
 required("#home").addEventListener("click", () => { camera = createInitialCamera(); updateUi(); showMessage("原点へ戻りました"); });
@@ -1302,16 +1671,20 @@ required("#count-up").addEventListener("click", () => setTrackCount(draftTrackCo
 
 const pressedKeys = new Set<string>();
 window.addEventListener("keydown", (event) => {
-  if (!homeScreenOpen && !isTextEntryTarget(event.target)) pressedKeys.add(event.key.toLowerCase());
+  if (!homeScreenOpen && !purchaseWindow?.isOpen() && !isTextEntryTarget(event.target)) pressedKeys.add(event.key.toLowerCase());
 });
 window.addEventListener("keyup", (event) => pressedKeys.delete(event.key.toLowerCase()));
 
 function isAnyTextFocused(): boolean {
-  return isTextEntryTarget(document.activeElement);
+  return isTextEntryTarget(document.activeElement)||!!purchaseWindow?.isOpen();
 }
 
 window.addEventListener("keydown", (event) => {
   if (homeScreenOpen) return;
+  if(purchaseWindow?.isOpen()){
+    if(event.key==="Escape"){event.preventDefault();purchaseWindow.close();}
+    return;
+  }
   // グローバルキー（テキスト入力中も一部有効）
   if (event.key === "F1") { event.preventDefault(); setMode("map"); return; }
   if (event.key === "F2") { event.preventDefault(); setMode("construction"); return; }
@@ -1353,7 +1726,7 @@ window.addEventListener("keydown", (event) => {
 
   // Escape: 敷設取消 → ツール解除
   if (event.key === "Escape") {
-    if (draftPoints.length > 0 || stationRangeStart || extendingStationId) {
+    if (draftPoints.length > 0 || stationRangeStart || stationStopDraft || trackSplitTrackId) {
       cancelDraft();
     } else if (tool !== null) {
       setTool(null);
@@ -1458,6 +1831,8 @@ function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
 }
 
+let purchaseWindow:ReturnType<typeof createVehiclePurchaseWindow>|undefined;
+
 function attachFleetPanelEvents(): void {
   document.querySelectorAll<HTMLButtonElement>("[data-fleet-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1493,39 +1868,18 @@ function attachFleetPanelEvents(): void {
     });
   });
 
-  document.querySelectorAll<HTMLButtonElement>("[data-acquire-template]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const tplId = btn.dataset.acquireTemplate;
-      if (!tplId) return;
-      const succeeded = dispatch({ type: "fleet.formation-template.acquire", templateId: tplId });
-      if (succeeded) {
-        const created = state.fleet.formations.at(-1);
-        if (created) fleetUiState.selectedFormationId = created.id;
-        fleetUiState.leftSubTab = "formations";
-      }
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-acquire-design]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const designId = btn.dataset.acquireDesign;
-      if (!designId) return;
-      dispatch({ type: "fleet.vehicle.acquire", designId });
-      fleetUiState.leftSubTab = "vehicles";
-    });
-  });
-
-  document.querySelectorAll<HTMLButtonElement>("[data-acquire-cat]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      fleetUiState.acquireCategory = btn.dataset.acquireCat as typeof fleetUiState.acquireCategory;
-      updateUi();
-    });
+  document.querySelector("#fleet-open-purchase")?.addEventListener("click",()=>{
+    pressedKeys.clear();
+    purchaseWindow ??= createVehiclePurchaseWindow({getState:()=>state,dispatch,onViewStock:id=>{
+      fleetUiState.selectedFormationId=id;fleetUiState.leftSubTab="formations";updateUi();
+    }});
+    purchaseWindow.open();
   });
 
   const renameBtn = document.querySelector<HTMLButtonElement>("#fleet-rename-formation-btn");
   if (renameBtn && fleetUiState.selectedFormationId) {
     renameBtn.addEventListener("click", () => {
-      const formation = state.fleet.formations.find((f) => f.id === fleetUiState.selectedFormationId);
+      const formation = getRuntimeFormation(state.fleet, fleetUiState.selectedFormationId ?? "");
       if (!formation) return;
       const name = prompt("新しい編成名を入力してください", formation.name);
       if (!name) return;
@@ -1537,7 +1891,7 @@ function attachFleetPanelEvents(): void {
     btn.addEventListener("click", () => {
       const vehicleId = btn.dataset.vMoveUp;
       if (!vehicleId || !fleetUiState.selectedFormationId) return;
-      const formation = state.fleet.formations.find((f) => f.id === fleetUiState.selectedFormationId);
+      const formation = getRuntimeFormation(state.fleet, fleetUiState.selectedFormationId ?? "");
       if (!formation) return;
       const idx = formation.vehicles.findIndex((v) => v.vehicleId === vehicleId);
       if (idx > 0) dispatch({ type: "fleet.formation.vehicle.move", formationId: formation.id, vehicleId, targetIndex: idx - 1 });
@@ -1548,7 +1902,7 @@ function attachFleetPanelEvents(): void {
     btn.addEventListener("click", () => {
       const vehicleId = btn.dataset.vMoveDown;
       if (!vehicleId || !fleetUiState.selectedFormationId) return;
-      const formation = state.fleet.formations.find((f) => f.id === fleetUiState.selectedFormationId);
+      const formation = getRuntimeFormation(state.fleet, fleetUiState.selectedFormationId ?? "");
       if (!formation) return;
       const idx = formation.vehicles.findIndex((v) => v.vehicleId === vehicleId);
       if (idx >= 0 && idx < formation.vehicles.length - 1) dispatch({ type: "fleet.formation.vehicle.move", formationId: formation.id, vehicleId, targetIndex: idx + 1 });
@@ -1663,7 +2017,7 @@ function attachFleetPanelEvents(): void {
   const dispatchCancelBtn = document.querySelector<HTMLButtonElement>("#dispatch-cancel-btn");
   if (dispatchCancelBtn && fleetUiState.selectedFormationId) {
     dispatchCancelBtn.addEventListener("click", () => {
-      const run = Object.values(state.trainRuns || {}).find(
+      const run = Object.values(state.operationExecutions).find(
         (r) => r.formationId === fleetUiState.selectedFormationId && r.status === "reserved"
       );
       if (run) {
@@ -1803,12 +2157,12 @@ function attachLinePanelEvents(): void {
       if (lineUiState.editingServiceSystemId) {
         succeeded = dispatch({
           type: "serviceSystem.update",
-          payload: { id: lineUiState.editingServiceSystemId, name, shortName, color, description, displayOrder },
+          payload: { id: lineUiState.editingServiceSystemId, name, shortName, color, description, displayOrder, lineIds: [...document.querySelectorAll<HTMLInputElement>(".sys-line-checkbox:checked")].map(el => el.value) },
         });
       } else {
         succeeded = dispatch({
           type: "serviceSystem.create",
-          payload: { lineId: lineUiState.selectedLineId!, name, shortName, color, description, displayOrder },
+          payload: { lineIds: [...document.querySelectorAll<HTMLInputElement>(".sys-line-checkbox:checked")].map(el => el.value), name, shortName, color, description, displayOrder },
         });
       }
 
@@ -1843,23 +2197,6 @@ function attachLinePanelEvents(): void {
     });
   });
 
-  const lineCreateOpBtn = document.querySelector<HTMLButtonElement>("#line-create-op-btn");
-  if (lineCreateOpBtn) {
-    lineCreateOpBtn.addEventListener("click", () => {
-      const lineId = lineCreateOpBtn.dataset.lineId;
-      appMode = "schedule";
-      scheduleUiState.isCreatingOperation = true;
-      scheduleUiState.editingOperationId = undefined;
-      scheduleUiState.draftName = "";
-      scheduleUiState.draftOpNumber = "";
-      scheduleUiState.draftCalendar = { weekdays: [1, 2, 3, 4, 5] };
-      scheduleUiState.draftRouteId = undefined;
-      scheduleUiState.draftStopTimes = undefined;
-      scheduleUiState.draftLineAssignments = lineId ? [{ lineId }] : [];
-      updateUi();
-    });
-  }
-
   document.querySelectorAll<HTMLButtonElement>(".sys-create-op-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const lineId = btn.dataset.lineId;
@@ -1873,26 +2210,11 @@ function attachLinePanelEvents(): void {
         scheduleUiState.draftCalendar = { weekdays: [1, 2, 3, 4, 5] };
         scheduleUiState.draftRouteId = undefined;
         scheduleUiState.draftStopTimes = undefined;
-        scheduleUiState.draftLineAssignments = [{ lineId, serviceSystemId: serviceSystemId || undefined }];
+        scheduleUiState.draftServiceSystemId = serviceSystemId ?? "";
         updateUi();
       }
     });
   });
-
-  const lineAssignOpBtn = document.querySelector<HTMLButtonElement>("#line-assign-op-btn");
-  if (lineAssignOpBtn) {
-    lineAssignOpBtn.addEventListener("click", () => {
-      const lineId = lineAssignOpBtn.dataset.lineId;
-      const sel = document.querySelector<HTMLSelectElement>("#line-assign-op-select");
-      const opId = sel?.value;
-      if (lineId && opId) {
-        dispatch({
-          type: "operation.assignClassification",
-          payload: { operationId: opId, lineId },
-        });
-      }
-    });
-  }
 
   document.querySelectorAll<HTMLButtonElement>(".sys-assign-op-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1902,8 +2224,8 @@ function attachLinePanelEvents(): void {
       const opId = sel?.value;
       if (lineId && sysId && opId) {
         dispatch({
-          type: "operation.assignClassification",
-          payload: { operationId: opId, lineId, serviceSystemId: sysId },
+          type: "operation.update",
+          payload: { id: opId, serviceSystemId: sysId },
         });
       }
     });
@@ -1915,8 +2237,8 @@ function attachLinePanelEvents(): void {
       const lineId = btn.dataset.lineId;
       if (opId && lineId) {
         dispatch({
-          type: "operation.unassignClassification",
-          payload: { operationId: opId, lineId },
+          type: "operation.update",
+          payload: { id: opId, serviceSystemId: null },
         });
       }
     });
@@ -1930,21 +2252,18 @@ function attachRoutePanelEvents(): void {
       routeUiState.isCreatingRoute = true;
       routeUiState.editingRouteId = undefined;
       routeUiState.draftName = "";
+      routeUiState.draftNameIsAuto = true;
       routeUiState.draftDirectionName = "下り";
-      routeUiState.draftStops = state.stations.slice(0, 2).map((s) => ({
-        stationId: s.id,
-        trackId: s.stopPoints[0]?.trackId || "",
-        stopPointId: s.stopPoints[0]?.id,
-        commercialType: "stop",
-        dwellSeconds: 30,
-      }));
+      // 停車地点は空から始める。地図のクリックか一覧から足す。
+      // 先頭2駅を仮に入れると、実地図では車両基地などが入って毎回消す手間になる。
+      routeUiState.draftStops = [];
       updateUi();
     });
   }
 
   document.querySelectorAll<HTMLElement>("[data-route-id]").forEach((el) => {
     el.addEventListener("click", () => {
-      routeUiState.selectedRouteId = el.dataset.routeId;
+      routeUiState.selectedRouteId = el.dataset.operationId;
       routeUiState.isCreatingRoute = false;
       routeUiState.editingRouteId = undefined;
       updateUi();
@@ -1954,18 +2273,22 @@ function attachRoutePanelEvents(): void {
   const editRouteBtn = document.querySelector<HTMLButtonElement>("#route-edit-btn");
   if (editRouteBtn && routeUiState.selectedRouteId) {
     editRouteBtn.addEventListener("click", () => {
-      const r = state.routes[routeUiState.selectedRouteId!];
+      const source = state.operations[routeUiState.selectedRouteId!];
+      const r = { ...source, stops: source.stops.map(stop => resolveStop(state, stop)) };
       if (!r) return;
       routeUiState.editingRouteId = r.id;
       routeUiState.isCreatingRoute = false;
       routeUiState.draftName = r.name;
+      routeUiState.draftNameIsAuto = false;
       routeUiState.draftDirectionName = r.directionName;
       routeUiState.draftStops = r.stops.map((s) => ({
+        id: s.id,
         stationId: s.stationId,
         trackId: s.trackId,
-        stopPointId: s.stopPointId,
+        sectionId: s.sectionId,
         commercialType: s.commercialType,
         dwellSeconds: s.dwellSeconds,
+        arrivalTime: s.arrivalTime, departureTime: s.departureTime, dayOffset: s.dayOffset,
       }));
       updateUi();
     });
@@ -1980,7 +2303,7 @@ function attachRoutePanelEvents(): void {
         payload: { sourceRouteId },
       });
       if (succeeded) {
-        routeUiState.selectedRouteId = Object.keys(state.routes).at(-1);
+        routeUiState.selectedRouteId = Object.keys(state.operations).at(-1);
         updateUi();
       }
     });
@@ -2005,13 +2328,9 @@ function attachRoutePanelEvents(): void {
       const stationId = select?.value;
       if (!stationId) return;
       const station = state.stations.find((s) => s.id === stationId);
-      routeUiState.draftStops.push({
-        stationId,
-        trackId: station?.stopPoints[0]?.trackId || "",
-        stopPointId: station?.stopPoints[0]?.id,
-        commercialType: "stop",
-        dwellSeconds: 30,
-      });
+      if (station && station.sections.length) appendRouteStop(station);
+      else routeUiState.draftStops.push({ stationId, trackId: "", commercialType: "stop", dwellSeconds: 30 });
+      refreshAutoOperationName();
       updateUi();
     });
   }
@@ -2022,6 +2341,7 @@ function attachRoutePanelEvents(): void {
       if (idx > 0) {
         const item = routeUiState.draftStops.splice(idx, 1)[0];
         routeUiState.draftStops.splice(idx - 1, 0, item);
+        refreshAutoOperationName();
         updateUi();
       }
     });
@@ -2033,6 +2353,7 @@ function attachRoutePanelEvents(): void {
       if (idx < routeUiState.draftStops.length - 1) {
         const item = routeUiState.draftStops.splice(idx, 1)[0];
         routeUiState.draftStops.splice(idx + 1, 0, item);
+        refreshAutoOperationName();
         updateUi();
       }
     });
@@ -2042,6 +2363,7 @@ function attachRoutePanelEvents(): void {
     btn.addEventListener("click", () => {
       const idx = Number(btn.dataset.index);
       routeUiState.draftStops.splice(idx, 1);
+      refreshAutoOperationName();
       updateUi();
     });
   });
@@ -2052,8 +2374,8 @@ function attachRoutePanelEvents(): void {
       if (routeUiState.draftStops[idx]) {
         routeUiState.draftStops[idx].trackId = sel.value;
         const station = state.stations.find((s) => s.id === routeUiState.draftStops[idx].stationId);
-        const sp = station?.stopPoints.find((p) => p.trackId === sel.value);
-        routeUiState.draftStops[idx].stopPointId = sp?.id;
+        const section = station?.sections.find((item) => item.trackId === sel.value);
+        routeUiState.draftStops[idx].sectionId = section?.id;
       }
     });
   });
@@ -2077,20 +2399,43 @@ function attachRoutePanelEvents(): void {
     });
   });
 
+  document.querySelectorAll<HTMLInputElement>(".route-stop-arr, .route-stop-dep, .route-stop-day").forEach(inp => {
+    inp.addEventListener("change", () => {
+      const stop = routeUiState.draftStops[Number(inp.dataset.index)];
+      if (!stop) return;
+      if (inp.classList.contains("route-stop-arr")) stop.arrivalTime = inp.value || undefined;
+      if (inp.classList.contains("route-stop-dep")) stop.departureTime = inp.value || undefined;
+      if (inp.classList.contains("route-stop-day")) stop.dayOffset = Number(inp.value);
+    });
+  });
+  const nameField = document.querySelector<HTMLInputElement>("#route-name-input");
+  if (nameField) {
+    nameField.addEventListener("input", () => {
+      routeUiState.draftName = nameField.value;
+      // 手で直した名前は以後上書きしない。空に戻したら仮入力へ戻す。
+      routeUiState.draftNameIsAuto = nameField.value.trim() === "";
+      if (routeUiState.draftNameIsAuto) refreshAutoOperationName();
+    });
+  }
+  const directionField = document.querySelector<HTMLInputElement>("#route-dir-input");
+  if (directionField) directionField.addEventListener("input", () => { routeUiState.draftDirectionName = directionField.value; });
   const saveRouteSubmit = document.querySelector<HTMLButtonElement>("#route-save-submit");
   if (saveRouteSubmit) {
     saveRouteSubmit.addEventListener("click", () => {
       const nameInput = document.querySelector<HTMLInputElement>("#route-name-input");
       const dirInput = document.querySelector<HTMLInputElement>("#route-dir-input");
-      const name = nameInput?.value || "";
+      // 空のまま保存したら仮の名前（始発-終着）を使う。
+      const name = nameInput?.value.trim() || autoOperationName(state, routeUiState.draftStops, routeUiState.editingRouteId);
       const directionName = dirInput?.value || "下り";
 
       const formattedStops = routeUiState.draftStops.map((st) => ({
+        id: st.id,
         stationId: st.stationId,
         trackId: st.trackId,
-        stopPointId: st.stopPointId,
+        sectionId: st.sectionId,
         commercialType: st.commercialType || "stop",
         dwellSeconds: st.dwellSeconds,
+        arrivalTime: st.arrivalTime, departureTime: st.departureTime, dayOffset: st.dayOffset,
       }));
 
       let succeeded = false;
@@ -2117,11 +2462,11 @@ function attachRoutePanelEvents(): void {
 
       if (succeeded) {
         routeUiState.isCreatingRoute = false;
+        routeUiState.selectedRouteId = routeUiState.editingRouteId ?? Object.keys(state.operations).at(-1);
         routeUiState.editingRouteId = undefined;
-        routeUiState.selectedRouteId = Object.keys(state.routes).at(-1);
         if (returnToOperationAfterRouteCreate && scheduleUiState.editingOperationId && routeUiState.selectedRouteId) {
           scheduleUiState.draftRouteId = routeUiState.selectedRouteId;
-          scheduleUiState.draftStopTimes = undefined;
+          scheduleUiState.draftStopTimes = state.operations[routeUiState.selectedRouteId].stops.map(st => ({ ...st, routeStopId: st.id, dayOffset: st.dayOffset ?? 0 }));
           returnToOperationAfterRouteCreate = false;
           setMode("schedule");
           return;
@@ -2141,6 +2486,18 @@ function attachRoutePanelEvents(): void {
   }
 }
 
+function openOperationGeometry(operationId: string): void {
+  const op = state.operations[operationId];
+  returnToOperationAfterRouteCreate = true;
+  appMode = "route";
+  routeUiState.isCreatingRoute = false;
+  routeUiState.editingRouteId = operationId;
+  routeUiState.selectedRouteId = operationId;
+  routeUiState.draftName = op.name;
+  routeUiState.draftDirectionName = op.directionName;
+  routeUiState.draftStops = op.stops.map(st => ({ ...resolveStop(state, st) }));
+}
+
 function attachSchedulePanelEvents(): void {
   const routeShortcutBtns = document.querySelectorAll<HTMLButtonElement>("#op-create-route-shortcut");
   routeShortcutBtns.forEach((btn) => {
@@ -2149,19 +2506,7 @@ function attachSchedulePanelEvents(): void {
         showMessage("先に経路未設定の運行を保存してください", true);
         return;
       }
-      returnToOperationAfterRouteCreate = true;
-      appMode = "route";
-      routeUiState.isCreatingRoute = true;
-      routeUiState.editingRouteId = undefined;
-      routeUiState.draftName = "";
-      routeUiState.draftDirectionName = "下り";
-      routeUiState.draftStops = state.stations.slice(0, 2).map((s) => ({
-        stationId: s.id,
-        trackId: s.stopPoints[0]?.trackId || "",
-        stopPointId: s.stopPoints[0]?.id,
-        commercialType: "stop",
-        dwellSeconds: 30,
-      }));
+      openOperationGeometry(scheduleUiState.editingOperationId);
       updateUi();
     });
   });
@@ -2176,7 +2521,7 @@ function attachSchedulePanelEvents(): void {
       scheduleUiState.draftCalendar = { weekdays: [1, 2, 3, 4, 5] };
       scheduleUiState.draftRouteId = undefined;
       scheduleUiState.draftStopTimes = undefined;
-      scheduleUiState.draftLineAssignments = [];
+      scheduleUiState.draftServiceSystemId = "";
       updateUi();
     });
   }
@@ -2208,10 +2553,10 @@ function attachSchedulePanelEvents(): void {
       scheduleUiState.isCreatingOperation = false;
       scheduleUiState.draftName = op.name;
       scheduleUiState.draftOpNumber = op.operationNumber;
-      scheduleUiState.draftRouteId = op.routeId;
+      scheduleUiState.draftRouteId = op.id;
       scheduleUiState.draftCalendar = { ...op.calendar };
-      scheduleUiState.draftStopTimes = op.stopTimes.map((st) => ({ ...st }));
-      scheduleUiState.draftLineAssignments = op.lineAssignments ? op.lineAssignments.map((a) => ({ ...a })) : [];
+      scheduleUiState.draftStopTimes = op.stops.map((st) => ({ ...st, routeStopId: st.id, dayOffset: st.dayOffset ?? 0 }));
+      scheduleUiState.draftServiceSystemId = op.serviceSystemId ?? "";
       updateUi();
     });
   }
@@ -2225,20 +2570,8 @@ function attachSchedulePanelEvents(): void {
       scheduleUiState.draftName = op.name;
       scheduleUiState.draftOpNumber = op.operationNumber;
       scheduleUiState.draftCalendar = { ...op.calendar };
-      scheduleUiState.draftLineAssignments = op.lineAssignments?.map((a) => ({ ...a })) || [];
-      returnToOperationAfterRouteCreate = true;
-      appMode = "route";
-      routeUiState.isCreatingRoute = true;
-      routeUiState.editingRouteId = undefined;
-      routeUiState.draftName = "";
-      routeUiState.draftDirectionName = "下り";
-      routeUiState.draftStops = state.stations.slice(0, 2).map((s) => ({
-        stationId: s.id,
-        trackId: s.stopPoints[0]?.trackId || "",
-        stopPointId: s.stopPoints[0]?.id,
-        commercialType: "stop",
-        dwellSeconds: 30,
-      }));
+      scheduleUiState.draftServiceSystemId = op.serviceSystemId ?? "";
+      openOperationGeometry(op.id);
       updateUi();
     });
   }
@@ -2316,91 +2649,11 @@ function attachSchedulePanelEvents(): void {
     });
   }
 
-  // Draft classification selector
-  const draftLineSelect = document.querySelector<HTMLSelectElement>("#op-draft-line-select");
-  if (draftLineSelect) {
-    draftLineSelect.addEventListener("change", () => {
-      const sysSelect = document.querySelector<HTMLSelectElement>("#op-draft-sys-select");
-      if (sysSelect) {
-        const sysList = getServiceSystemsByLine(state, draftLineSelect.value);
-        sysSelect.innerHTML =
-          `<option value="">(系統なし・路線直属)</option>` +
-          sysList.map((s) => `<option value="${s.id}">${s.name}</option>`).join("");
-      }
-    });
-  }
-
-  const draftAssignBtn = document.querySelector<HTMLButtonElement>("#op-draft-assign-btn");
-  if (draftAssignBtn) {
-    draftAssignBtn.addEventListener("click", () => {
-      const lineSel = document.querySelector<HTMLSelectElement>("#op-draft-line-select");
-      const sysSel = document.querySelector<HTMLSelectElement>("#op-draft-sys-select");
-      const lineId = lineSel?.value;
-      const serviceSystemId = sysSel?.value || undefined;
-      if (!lineId) return;
-      if (!scheduleUiState.draftLineAssignments) scheduleUiState.draftLineAssignments = [];
-      const existingIdx = scheduleUiState.draftLineAssignments.findIndex((a) => a.lineId === lineId);
-      if (existingIdx >= 0) {
-        scheduleUiState.draftLineAssignments[existingIdx] = { lineId, serviceSystemId };
-      } else {
-        scheduleUiState.draftLineAssignments.push({ lineId, serviceSystemId });
-      }
-      updateUi();
-    });
-  }
-
-  document.querySelectorAll<HTMLButtonElement>(".op-draft-unassign-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const idx = Number(btn.dataset.index);
-      if (scheduleUiState.draftLineAssignments) {
-        scheduleUiState.draftLineAssignments.splice(idx, 1);
-        updateUi();
-      }
-    });
-  });
-
-  // Detail classification selectors
-  const detailLineSelect = document.querySelector<HTMLSelectElement>("#op-detail-assign-line-select");
-  if (detailLineSelect) {
-    detailLineSelect.addEventListener("change", () => {
-      const sysSelect = document.querySelector<HTMLSelectElement>("#op-detail-assign-sys-select");
-      if (sysSelect) {
-        const sysList = getServiceSystemsByLine(state, detailLineSelect.value);
-        sysSelect.innerHTML =
-          `<option value="">(系統なし・路線直属)</option>` +
-          sysList.map((s) => `<option value="${s.id}">${s.name}</option>`).join("");
-      }
-    });
-  }
-
-  const detailAssignBtn = document.querySelector<HTMLButtonElement>("#op-detail-assign-btn");
-  if (detailAssignBtn) {
-    detailAssignBtn.addEventListener("click", () => {
-      const opId = detailAssignBtn.dataset.opId;
-      const lineSel = document.querySelector<HTMLSelectElement>("#op-detail-assign-line-select");
-      const sysSel = document.querySelector<HTMLSelectElement>("#op-detail-assign-sys-select");
-      const lineId = lineSel?.value;
-      const serviceSystemId = sysSel?.value || undefined;
-      if (opId && lineId) {
-        dispatch({
-          type: "operation.assignClassification",
-          payload: { operationId: opId, lineId, serviceSystemId },
-        });
-      }
-    });
-  }
-
-  document.querySelectorAll<HTMLButtonElement>(".op-detail-unassign-btn").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const opId = btn.dataset.opId;
-      const lineId = btn.dataset.lineId;
-      if (opId && lineId) {
-        dispatch({
-          type: "operation.unassignClassification",
-          payload: { operationId: opId, lineId },
-        });
-      }
-    });
+  const systemSelect = document.querySelector<HTMLSelectElement>('#op-system-select');
+  systemSelect?.addEventListener('change', () => { scheduleUiState.draftServiceSystemId = systemSelect.value; });
+  const detailSystem = document.querySelector<HTMLSelectElement>('#op-detail-system-select');
+  detailSystem?.addEventListener('change', () => {
+    if (detailSystem.dataset.opId) dispatch({ type: 'operation.update', payload: { id: detailSystem.dataset.opId, serviceSystemId: detailSystem.value || null } });
   });
 
   const saveOpSubmit = document.querySelector<HTMLButtonElement>("#op-save-submit");
@@ -2413,25 +2666,25 @@ function attachSchedulePanelEvents(): void {
       const name = nameInput?.value || "";
       const operationNumber = numInput?.value || undefined;
       const routeId = routeSelect?.value || scheduleUiState.draftRouteId || "";
-      const route = routeId ? state.routes[routeId] : undefined;
+      const route = routeId ? state.operations[routeId] : undefined;
 
-      const stopTimes = (route?.stops || []).map((st, idx) => {
+      const stops = (route?.stops || []).map((st, idx) => {
         const arrInp = document.querySelector<HTMLInputElement>(`.op-arr-input[data-index="${idx}"]`);
         const depInp = document.querySelector<HTMLInputElement>(`.op-dep-input[data-index="${idx}"]`);
         const dayInp = document.querySelector<HTMLInputElement>(`.op-dayoffset-input[data-index="${idx}"]`);
 
         return {
-          routeStopId: st.id,
+          id: st.id,
+          sectionId: st.sectionId,
+          commercialType: st.commercialType,
+          dwellSeconds: st.dwellSeconds,
           arrivalTime: arrInp?.value || undefined,
           departureTime: depInp?.value || undefined,
           dayOffset: Number(dayInp?.value) || 0,
         };
       });
 
-      const lineAssignments =
-        scheduleUiState.draftLineAssignments && scheduleUiState.draftLineAssignments.length > 0
-          ? scheduleUiState.draftLineAssignments
-          : undefined;
+      const serviceSystemId = document.querySelector<HTMLSelectElement>('#op-system-select')?.value ?? scheduleUiState.draftServiceSystemId ?? '';
 
       let succeeded = false;
       if (scheduleUiState.editingOperationId) {
@@ -2441,10 +2694,10 @@ function attachSchedulePanelEvents(): void {
             id: scheduleUiState.editingOperationId,
             name,
             operationNumber,
-            routeId: routeId || undefined,
             calendar: scheduleUiState.draftCalendar || { weekdays: [1, 2, 3, 4, 5] },
-            stopTimes,
-            lineAssignments,
+            stops,
+            directionName: route?.directionName,
+            serviceSystemId: serviceSystemId || null,
           },
         });
       } else {
@@ -2453,18 +2706,18 @@ function attachSchedulePanelEvents(): void {
           payload: {
             name,
             operationNumber,
-            routeId: routeId || undefined,
             calendar: scheduleUiState.draftCalendar || { weekdays: [1, 2, 3, 4, 5] },
-            stopTimes,
-            lineAssignments,
+            stops,
+            directionName: route?.directionName,
+            serviceSystemId: serviceSystemId || null,
           },
         });
       }
 
       if (succeeded) {
         scheduleUiState.isCreatingOperation = false;
+        scheduleUiState.selectedOperationId = scheduleUiState.editingOperationId ?? Object.keys(state.operations).at(-1);
         scheduleUiState.editingOperationId = undefined;
-        scheduleUiState.selectedOperationId = Object.keys(state.operations).at(-1);
         updateUi();
       }
     });
@@ -2656,17 +2909,47 @@ function attachVehicleDutyPanelEvents(): void {
   }
 }
 
-function focusStationComplex(complexId: string | null, areaId?: string, keepCamera = false): void {
-  selectedStationComplexId = complexId; selectedStationAreaId = areaId ?? null;
-  // グループ一覧へ戻る場合は選択だけ解除し、カメラは動かさない。
+function focusStationComplex(complexId: string | null, placeId?: string, keepCamera = false): void {
+  selectedStationComplexId = complexId; selectedPlaceId = placeId ?? null;
+  // 施設一覧へ戻る場合は選択だけ解除し、カメラは動かさない。
   if (!complexId) { selectedStationIds.clear(); selectedTrackIds.clear(); selectedStationId = null; updateUi(); return; }
-  const area = state.stationAreas.find((a) => a.id === areaId);
-  selectedStationIds.clear(); selectedTrackIds.clear(); selectedStationId = area?.stationId ?? null;
+  const place = findPlace(state, placeId ?? null);
+  const special = state.specialFacilities.find((f) => f.id === placeId);
+  selectedStationIds.clear(); selectedTrackIds.clear(); selectedStationId = place?.station?.id ?? null;
   if (selectedStationId) selectedStationIds.add(selectedStationId);
   // 地図で選んだだけで視点を動かさない。移動は一覧・「構内全体を見る」から行う。
   if (keepCamera) { updateUi(); return; }
-  const areas = area ? [area] : state.stationAreas.filter((a) => a.complexId === complexId);
-  fitCameraToAreaPoints(areas.flatMap((a) => stationAreaPoints(state,a)));
+  if (special) camera = { ...camera, ...special.position };
+  else fitCameraToAreaPoints([...placeRangePoints(state, place ? place.sections : complexRanges(state, complexId)), ...(!place ? state.specialFacilities.filter((f) => f.complexId === complexId).map((f) => f.position) : [])]);
+  updateUi();
+}
+// 施設一覧から停車場を選ぶ。グループ選択は解除し、所有区間へ視点を合わせる。
+function focusPlace(placeId: string): void {
+  const special = state.specialFacilities.find((f) => f.id === placeId);
+  if (special) {
+    selectedStationComplexId = null; selectedPlaceId = placeId; selectedStationId = null;
+    selectedTrackIds.clear(); selectedStationIds.clear();
+    camera = { ...camera, ...special.position }; updateUi(); return;
+  }
+  const place = findPlace(state, placeId);
+  if (!place) return;
+  selectedStationComplexId = null; selectedPlaceId = placeId;
+  selectedTrackIds.clear(); selectedStationIds.clear();
+  selectedStationId = place.station?.id ?? null;
+  if (selectedStationId) selectedStationIds.add(selectedStationId);
+  const points = placeRangePoints(state, place.sections);
+  if (points.length) fitCameraToAreaPoints(points);
+  else if (place.station) camera = { ...camera, x: place.station.position.x, y: place.station.position.y };
+  showMessage(`${place.name}を選択しました`);
+  // 建設タブで停車場を選んだ状態は、そのまま駅を編集している状態にする。
+  if (appMode === "construction" && selectedStationId) { setTool("station-edit"); return; }
+  updateUi();
+}
+// 個別の停車場の選択から一覧へ戻る。検索語と区分は残し、視点も動かさない。
+function leaveFacilitySelection(): void {
+  selectedStationComplexId = null; selectedPlaceId = null; selectedStationId = null;
+  selectedStationIds.clear(); selectedTrackIds.clear();
+  showMessage("選択を解除しました");
   updateUi();
 }
 function fitCameraToAreaPoints(points: Point[]): void {
@@ -2676,96 +2959,115 @@ function fitCameraToAreaPoints(points: Point[]): void {
   const zoom=Math.min(3,Math.max(.05,Math.min((canvas.width-panelWidth-40)/(maxX-minX+60),(canvas.height-100)/(maxY-minY+60))));
   camera={x:(minX+maxX)/2-panelWidth/2/zoom,y:(minY+maxY)/2,zoom,rotation:0};
 }
-function dispatchStationArea(command: StationAreaCommand): void {
-  const previousStationId=selectedStationId,previousTrackIds=[...selectedTrackIds];
+// 停車場・グループの編集。編集後の選択を、結果の実体へ合わせ直す。
+function dispatchStationPlace(command: MapCommand): void {
+  const previousStationId=selectedStationId,previousTrackIds=[...selectedTrackIds],previousComplexId=selectedStationComplexId;
   if (!dispatch(command)) return;
-  if (command.type === "stationComplex.create") { focusStationComplex(state.stationComplexes.at(-1)!.id);selectedStationId=previousStationId;if(previousStationId)selectedStationIds.add(previousStationId);for(const id of previousTrackIds)selectedTrackIds.add(id);updateUi(); }
-  else if (command.type === "stationArea.create") { const area=state.stationAreas.at(-1)!;focusStationComplex(area.complexId,area.id); }
-  else if (command.type === "stationArea.split") { const area=state.stationAreas.at(-command.parts.length)!;focusStationComplex(area.complexId,area.id); }
-  else if (command.type.startsWith("stationArea.")) { const area=state.stationAreas.find((a)=>a.id===selectedStationAreaId);if(area)focusStationComplex(area.complexId,area.id);else focusStationComplex(selectedStationComplexId!); }
+  if (command.type === "stationComplex.create") { focusStationComplex(state.stationComplexes.at(-1)!.id);selectedStationId=previousStationId;if(previousStationId)selectedStationIds.add(previousStationId);for(const id of previousTrackIds)selectedTrackIds.add(id);updateUi(); return; }
+  if (command.type === "station.register") { const station=state.stations.at(-1)!;focusStationComplex(station.complexId ?? previousComplexId ?? null,station.id); return; }
+  if (command.type === "station.split") { const station=state.stations.at(-command.parts.length)!;focusStationComplex(station.complexId ?? previousComplexId ?? null,station.id); return; }
+  if (command.type === "specialFacility.create") { focusPlace(state.specialFacilities.at(-1)!.id); return; }
+  if (command.type === "specialFacility.update") { focusPlace(command.facilityId); return; }
+  if (command.type === "station.delete" || command.type === "specialFacility.delete") { selectedPlaceId=null;selectedStationId=null;selectedStationIds.clear();updateUi(); return; }
+  // 役割・名称・所属の変更は選択をそのまま保つ。所属が変わればグループ側の選択も合わせる。
+  const place=findPlace(state,selectedPlaceId);
+  if (place && previousComplexId && place.complexId !== previousComplexId) selectedStationComplexId=place.complexId ?? null;
+  updateUi();
 }
 
 // 20 m車を前提にした表示用の目安。車両データから計算した値ではない。
 const FORMATION_GUIDES: { label: string; lengthM: number }[] = [{ label: "10両 200 m", lengthM: 200 }, { label: "6両 120 m", lengthM: 120 }, { label: "4両 80 m", lengthM: 80 }];
 
 function stationDetailHtml(station: Station): string {
-  const lengths = station.stopPoints.map((p) => p.endDistanceM - p.startDistanceM);
-  const area = state.stationAreas.find((a) => a.stationId === station.id);
-  const group = area && state.stationComplexes.find((g) => g.id === area.complexId);
-  const direction = { both: "両方向", forward: "順方向", reversed: "逆方向" };
-  const rows = station.stopPoints
-    .map((p) => `<tr><td>${escapeHtml(p.trackId.replace("track-", ""))}</td><td>${(p.endDistanceM - p.startDistanceM).toFixed(1)} m</td><td>${direction[p.direction] ?? p.direction}</td></tr>`)
+  const lengths = station.sections.map((section) => section.endM - section.startM);
+  const group = state.stationComplexes.find((g) => g.id === station.complexId);
+  const spans = usableSpans(state, station);
+  const rows = station.sections
+    .map((section) => {
+      const usable = spans.filter((span) => span.sectionId === section.id).reduce((sum, span) => sum + (span.endM - span.startM), 0);
+      return `<tr><td>${escapeHtml(section.trackId.replace("track-", ""))}</td><td>${(section.endM - section.startM).toFixed(1)} m</td><td>${usable.toFixed(1)} m</td></tr>`;
+    })
     .join("");
-  const kindLabel = station.kind === "station" ? STATION_KIND_LABELS[station.kind] : `${STATION_KIND_LABELS[station.kind]} · ${FACILITY_USE_LABELS[station.facilityUse ?? "unknown"]}`;
+  const total = lengths.reduce((sum, length) => sum + length, 0);
+  const usableTotal = spans.reduce((sum, span) => sum + (span.endM - span.startM), 0);
   const fits = FORMATION_GUIDES.map((guide) => `${guide.label} ${lengths.filter((l) => l >= guide.lengthM).length}/${lengths.length}線`).join(" · ");
   return `<strong>${escapeHtml(station.name)}</strong>`
-    + `<span>${kindLabel} · ${station.id.replace("station-", "停車場 ")} · 停車地点 ${station.stopPoints.length}箇所</span>`
+    + `<span>停車場 · ${placeRoleLabel(station.role)} · ${station.id.replace("station-", "番号 ")} · 停車区間 ${station.sections.length}本</span>`
     + (station.unresolvedReason ? `<span>ホーム未確定：${escapeHtml(station.unresolvedReason)}</span>` : "")
-    + (rows ? `<table class="detail-table"><thead><tr><th>線路</th><th>長さ</th><th>方向</th></tr></thead><tbody>${rows}</tbody></table>` : "<span>停車地点がありません</span>")
+    + (rows ? `<table class="detail-table"><thead><tr><th>線路</th><th>停車区間</th><th>止められる</th></tr></thead><tbody>${rows}</tbody></table>` : "<span>停車区間がありません</span>")
     + (lengths.length ? `<span>最長 ${Math.max(...lengths).toFixed(1)} m / 最短 ${Math.min(...lengths).toFixed(1)} m</span><span>${fits}</span><small>編成長は20 m車を前提にした表示上の目安で、車両データの計算ではない。</small>` : "")
-    + `<span>所属：${group && area ? `${escapeHtml(group.name)} / ${escapeHtml(area.name)}` : "グループ外"}</span>`;
+    + `<span>${new Set(station.sections.map((section) => section.trackId)).size}線 · 計${total.toFixed(1)} m · 止められる計${usableTotal.toFixed(1)} m</span>`
+    + `<span>所属：${group ? escapeHtml(group.name) : "グループ外"}</span>`
+    + `<small>停車区間は保存される宣言、「止められる」は分岐支障と他停車場を除いた算出値。</small>`;
 }
 
-// 施設タブの管理上の編集。再構築で入力状態を失わないよう署名で抑制する。
+// 役割・所属・分割の編集は左パネルの停車場欄にある。右は案内だけ出す。
 function renderStationManagement(station: Station | null): void {
   const root = required<HTMLElement>("#station-management");
-  const linkedArea = station && state.stationAreas.find((a) => a.stationId === station.id);
   root.hidden = appMode !== "facility" || !station;
   if (root.hidden || !station) return;
-  const signature = JSON.stringify([station.id, station.kind, station.facilityUse, linkedArea?.id]);
+  const signature = JSON.stringify([station.id, station.role, station.complexId]);
   if (root.dataset.signature === signature) return;
   root.dataset.signature = signature;
-  if (linkedArea) {
-    root.innerHTML = `<p class="eyebrow">停車場の管理</p><small>「${escapeHtml(linkedArea.name)}」の構内領域が種別と用途を決めている。左の領域編集から変更する。</small>`;
-    return;
-  }
-  root.innerHTML = `<p class="eyebrow">停車場の管理</p><label>停車場の種別<select id="station-kind" aria-label="停車場の種別">`
-    + STATION_KINDS.map((kind) => `<option value="${kind}" ${kind === station.kind ? "selected" : ""}>${STATION_KIND_LABELS[kind]}</option>`).join("")
-    + `</select></label><small>運転上の区分を変える。線路・範囲は変えない。</small>`;
-  root.querySelector<HTMLSelectElement>("#station-kind")!.addEventListener("change", (event) => {
-    const kind = (event.target as HTMLSelectElement).value as StationKind;
-    // 拒否されると種別が変わらず署名も変わらないため、選択欄が失敗した値のまま残る。
-    if (!dispatch({ type: "station.setKind", stationId: station.id, kind })) {
-      delete root.dataset.signature;
-      renderStationManagement(station);
-    }
-  });
+  root.innerHTML = `<p class="eyebrow">停車場の管理</p><small>役割・所属グループ・分割・撤去は左の「${escapeHtml(station.name)}」欄で変更する。</small>`;
 }
 
 function stationComplexDetailHtml(group: StationComplex): string {
-  const areas = state.stationAreas.filter((a) => a.complexId === group.id);
-  const tracks = new Set(areas.flatMap((a) => a.ranges.map((r) => r.trackId)));
-  const stopPoints = areas.flatMap((a) => state.stations.find((s) => s.id === a.stationId)?.stopPoints ?? []);
-  const lengths = stopPoints.map((p) => p.endDistanceM - p.startDistanceM);
+  const stations = state.stations.filter((s) => s.complexId === group.id);
+  const facilities = state.specialFacilities.filter((f) => f.complexId === group.id);
+  const tracks = new Set(complexRanges(state, group.id).map((r) => r.trackId));
+  const sections = stations.flatMap((s) => s.sections);
+  const lengths = sections.map((section) => section.endM - section.startM);
   const bounds = stationComplexBounds(state, group.id);
-  const roles = [...new Set(areas.map((a) => a.role))]
-    .map((role) => `${STATION_AREA_LABELS[role]} ${areas.filter((a) => a.role === role).length}`)
+  const roles = [...new Set(stations.map((s) => s.role))]
+    .map((role) => `${placeRoleLabel(role)} ${stations.filter((s) => s.role === role).length}`)
     .join(" · ");
   return `<strong>${escapeHtml(group.name)}</strong>`
-    + `<span>構内・車両基地グループ · ${group.id.replace("complex-", "")}</span>`
-    + `<span>${areas.length}用途領域 · ${tracks.size}線 · 停車区間 ${stopPoints.length}箇所</span>`
-    + `<span>${roles || "領域なし"}</span>`
+    + `<span>駅グループ · ${group.id.replace("complex-", "")}</span>`
+    + `<span>停車場 ${stations.length} · 特殊施設 ${facilities.length} · ${tracks.size}線 · 停車区間 ${sections.length}本</span>`
+    + `<span>${roles || "所属する停車場なし"}</span>`
     + (lengths.length ? `<span>最長の停止可能長 ${Math.max(...lengths).toFixed(1)} m</span>` : "<span>停止可能区間なし</span>")
     + (bounds ? `<span>構内の広がり 約${bounds.spanM.toFixed(0)} m</span>` : "")
-    + `<small>停止可能長は分岐支障を除いた区間。領域の長さそのものではない。</small>`;
+    + `<small>停止可能長は分岐支障を除いた区間。所有区間の長さそのものではない。</small>`;
 }
 
 function updateUi(): void {
-  const hasComplexes = state.stationComplexes.length > 0;
   required<HTMLElement>(".operation-title").hidden = appMode === "facility";
   required<HTMLElement>(".operation-actions").hidden = appMode === "facility";
-  const areaView = appMode === "facility" && hasComplexes;
   // 施設タブを開いただけで特定グループの編集へ入らない。消えたグループの選択だけ解除する。
-  if (selectedStationComplexId && !state.stationComplexes.some((g) => g.id === selectedStationComplexId)) { selectedStationComplexId = null; selectedStationAreaId = null; }
+  if (selectedStationComplexId && !state.stationComplexes.some((g) => g.id === selectedStationComplexId)) { selectedStationComplexId = null; selectedPlaceId = null; }
   const complexPanel = required<HTMLElement>("#complex-panel");
   complexPanel.hidden = appMode !== "facility";
-  if (appMode === "facility") renderStationComplexPanel(complexPanel, state, selectedStationComplexId, selectedStationAreaId, selectedStationId, [...selectedTrackIds], focusStationComplex, dispatchStationArea);
+  // グループを選べば構内編集、停車場を選べばその編集、どちらでもなければ施設一覧。
+  // 描画先は同じ左パネルで、署名の先頭タグで区別する。
+  if (appMode === "facility") {
+    const special = state.specialFacilities.find((f) => f.id === selectedPlaceId);
+    if (selectedStationComplexId) renderStationComplexPanel(complexPanel, state, selectedStationComplexId, selectedPlaceId, selectedStationId, [...selectedTrackIds], focusStationComplex, dispatchStationPlace, () => ({ x: camera.x, y: camera.y }), openStationConstruction);
+    else if (special) renderSpecialFacilityPanel(complexPanel, state, special, () => ({ x: camera.x, y: camera.y }), dispatchStationPlace, leaveFacilitySelection, (id) => focusStationComplex(id, special.id));
+    else if (findPlace(state, selectedPlaceId)) renderStationPlacePanel(complexPanel, state, selectedPlaceId!, dispatchStationPlace, leaveFacilitySelection, (complexId) => focusStationComplex(complexId, selectedPlaceId ?? undefined), openStationConstruction);
+    else renderFacilityIndexPanel(complexPanel, state, facilityIndexUiState, selectedPlaceId, focusStationComplex, focusPlace, dispatchStationPlace, updateUi, () => ({ x: camera.x, y: camera.y }));
+  }
+  const stationConstructionPanel = required<HTMLElement>("#station-construction-panel");
+  stationConstructionPanel.hidden = appMode !== "construction" || tool !== "station-edit";
+  if (!stationConstructionPanel.hidden) renderStationConstructionPanel(stationConstructionPanel, state, selectedStationId, selectedStationIds, stationStopDraft ? (stationStopDraft.sectionId ? "同じ線路で新しい端を指定（伸長・短縮）" : "追加区間の反対側の端を指定（分岐をまたいでよい）") : null, {
+    select: (id) => {
+      stationStopDraft = null;
+      if (id) focusPlace(id);
+      else { selectedStationId = null; selectedStationIds.clear(); selectedPlaceId = null; }
+      setTool("station-edit");
+    },
+    cancel: () => { cancelDraft(); setTool("station-edit"); },
+    merge: mergeSelectedStations,
+    remove: deleteSelected,
+    openFacility: openStationFacility,
+  });
   const facilityPanel = required<HTMLElement>("#facility-panel");
-  renderFacilityPanel(facilityPanel, state, selectedStationId, selectedTrackIds.size === 1 ? [...selectedTrackIds][0] : null, (appMode === "facility" && !state.stationAreas.some((area) => area.stationId === selectedStationId)) || appMode === "construction", (command) => {
+  // 側線の登録と保守車の往復試験は建設タブに残す。役割の編集は施設タブ左の停車場欄にある。
+  renderFacilityPanel(facilityPanel, state, selectedStationId, selectedTrackIds.size === 1 ? [...selectedTrackIds][0] : null, appMode === "construction", (command) => {
     if (dispatch(command) && command.type === "facility.registerTrack") {
       const station = state.stations.at(-1)!; selectedStationId = station.id; selectedStationIds.clear(); selectedStationIds.add(station.id); updateUi();
     }
-  }, appMode === "facility" ? "management" : "construction");
+  });
   updateClockUi();
   required("#zoom-label").textContent = `${Math.round(camera.zoom * 100)}%`;
 
@@ -2822,9 +3124,10 @@ function updateUi(): void {
     constructionInspector.hidden = true;
     fleetLeftContainer.hidden = false;
     fleetRightContainer.hidden = false;
-    fleetLeftContainer.innerHTML = renderFleetLeftPanel(state, fleetUiState);
+    fleetLeftContainer.innerHTML = renderFleetLeftPanel(state, fleetUiState) + renderOperatingFormationEditor(state);
     fleetRightContainer.innerHTML = renderFleetRightPanel(state, fleetUiState);
     attachFleetPanelEvents();
+    attachOperatingFormationEditor(fleetLeftContainer, state, dispatch);
     return;
   }
 
@@ -2845,8 +3148,9 @@ function updateUi(): void {
     routeLeftContainer.hidden = false;
     routeRightContainer.hidden = false;
     routeLeftContainer.innerHTML = renderRouteLeftPanel(state, routeUiState);
-    routeRightContainer.innerHTML = renderRouteRightPanel(state, routeUiState);
+    routeRightContainer.innerHTML = renderRouteRightPanel(state, routeUiState) + (routeUiState.selectedRouteId && !routeUiState.editingRouteId && !routeUiState.isCreatingRoute ? renderOperationCouplingEditor(state, routeUiState.selectedRouteId) : "");
     attachRoutePanelEvents();
+    if (routeUiState.selectedRouteId) attachOperationCouplingEditor(routeRightContainer, state, routeUiState.selectedRouteId, dispatch);
     return;
   }
 
@@ -2866,9 +3170,10 @@ function updateUi(): void {
     constructionInspector.hidden = true;
     dutyLeftContainer.hidden = false;
     dutyRightContainer.hidden = false;
-    dutyLeftContainer.innerHTML = renderVehicleDutyLeftPanel(state, vehicleDutyUiState);
+    dutyLeftContainer.innerHTML = renderVehicleDutyLeftPanel(state, vehicleDutyUiState) + renderDutyAllocator(state, lastAllocationReport);
     dutyRightContainer.innerHTML = renderVehicleDutyRightPanel(state, vehicleDutyUiState);
     attachVehicleDutyPanelEvents();
+    document.querySelector("#auto-duty-allocate")?.addEventListener("click", () => dispatch({ type: "vehicleDuty.allocate", serviceDate: document.querySelector<HTMLInputElement>("#auto-duty-date")!.value }));
     return;
   }
 
@@ -2909,7 +3214,7 @@ function updateUi(): void {
       ].join(" / ")
     : "";
   required("#selection").innerHTML = selectedStation
-    ? `<strong>${escapeHtml(selectedStation.name)}</strong><span>${selectedStation.kind === "station" ? STATION_KIND_LABELS[selectedStation.kind] : FACILITY_USE_LABELS[selectedStation.facilityUse ?? "unknown"]} · ${selectedStation.id.replace("station-", "停車場 ")} · 停車地点 ${selectedStation.stopPoints.length}箇所</span><span>${selectedStation.unresolvedReason ? `ホーム未確定：${escapeHtml(selectedStation.unresolvedReason)}` : selectedStation.stopPoints.map((stopPoint) => `${stopPoint.trackId} · ${Math.round(stopPoint.endDistanceM - stopPoint.startDistanceM)} m`).join(" / ")}</span>`
+    ? `<strong>${escapeHtml(selectedStation.name)}</strong><span>${placeRoleLabel(selectedStation.role)} · ${selectedStation.id.replace("station-", "停車場 ")} · 停車区間 ${selectedStation.sections.length}本</span><span>${selectedStation.unresolvedReason ? `ホーム未確定：${escapeHtml(selectedStation.unresolvedReason)}` : selectedStation.sections.map((section) => `${section.trackId} · ${Math.round(section.endM - section.startM)} m`).join(" / ")}</span>`
     : selectedStations.length > 1
       ? `<strong>${selectedStations.length}駅を選択</strong><span>${selectedStations.map((station) => escapeHtml(station.name)).join(" / ")}</span><span>「駅を統合」で最初に選択した駅へまとめます</span>`
     : selected
@@ -2920,27 +3225,33 @@ function updateUi(): void {
   // 施設タブでは駅の停車地点を一覧で示す。所属グループ・領域と編成長の目安も添える。
   if (appMode === "facility" && selectedStation) required("#selection").innerHTML = stationDetailHtml(selectedStation);
   renderStationManagement(appMode === "facility" ? selectedStation ?? null : null);
-  if (areaView) {
-    const group=state.stationComplexes.find((g)=>g.id===selectedStationComplexId),area=state.stationAreas.find((a)=>a.id===selectedStationAreaId);
-    if(area){const linked=state.stations.find((st)=>st.id===area.stationId);required("#selection").innerHTML=`<strong>${escapeHtml(area.name)}</strong><span>${escapeHtml(group?.name??"")} / ${STATION_AREA_LABELS[area.role]}</span><span>${new Set(area.ranges.map((r)=>r.trackId)).size}線・${area.ranges.length}所属区間 / ${linked?.stopPoints.length??0}停車可能区間 · 最長${Math.max(0,...(linked?.stopPoints.map((p)=>p.endDistanceM-p.startDistanceM)??[])).toFixed(1)} m</span><span>${["transit","throat","unknown","headshunt"].includes(area.role)?"長期留置不可":"分岐支障を除いた停車区間を使用"}</span><span>${escapeHtml(area.note??"")}</span>`;}
-    else if(group)required("#selection").innerHTML=stationComplexDetailHtml(group);
+  if (appMode === "facility") {
+    const group=state.stationComplexes.find((g)=>g.id===selectedStationComplexId),place=findPlace(state,selectedPlaceId);
+    const special=state.specialFacilities.find((f)=>f.id===selectedPlaceId);
+    if(special)required("#selection").innerHTML=`<strong>${escapeHtml(special.name)}</strong><span>特殊施設 · X ${special.position.x.toFixed(1)} m / Y ${special.position.y.toFixed(1)} m</span><span>配置・管理のみ。運転動作は未実装。</span>`;
+    else if(!place && group)required("#selection").innerHTML=stationComplexDetailHtml(group);
   }
   const selectedGroups = [...new Set(selectedTracks.flatMap((track) => findTrackGroup(state, track.id)?.id ?? []))];
   const ungroupedCount = selectedTracks.filter((track) => !findTrackGroup(state, track.id)).length;
+  const splitButton = required<HTMLButtonElement>("#track-split");
+  splitButton.disabled = selectedTracks.length !== 1;
+  splitButton.textContent = trackSplitTrackId ? "分割位置をクリック（Escで取消）" : "線路を分割";
+  splitButton.classList.toggle("active", Boolean(trackSplitTrackId));
   required<HTMLButtonElement>("#group-create").disabled = selectedTracks.length < 2 || ungroupedCount !== selectedTracks.length;
   required<HTMLButtonElement>("#group-add").disabled = selectedGroups.length !== 1 || ungroupedCount === 0;
   required<HTMLButtonElement>("#group-remove").disabled = selectedGroups.length === 0;
   required<HTMLButtonElement>("#group-dissolve").disabled = selectedGroups.length === 0;
   required<HTMLButtonElement>("#station-rename").disabled = selectedStations.length !== 1;
   required<HTMLButtonElement>("#station-delete").disabled = selectedStations.length === 0;
-  required<HTMLButtonElement>("#station-extend").disabled = selectedStations.length !== 1 || selectedStations[0].stopPoints.length === 0;
+  required<HTMLButtonElement>("#station-extend").disabled = selectedStations.length !== 1 || selectedStations[0].sections.length === 0;
   required<HTMLButtonElement>("#station-merge").disabled = selectedStations.length < 2;
   required<HTMLButtonElement>("#route-create").disabled = selectedStations.length < 2;
   required<HTMLElement>("#group-actions").hidden = appMode !== "construction" || selectedTracks.length === 0;
-  required<HTMLElement>("#station-actions").hidden = selectedStations.length === 0 || !["facility", "construction"].includes(appMode);
-  required<HTMLElement>("#station-rename").hidden = appMode !== "facility" || state.stationAreas.some((area) => area.stationId === selectedStationId);
-  for (const id of ["station-extend", "station-merge", "station-delete", "delete", "clear"]) required<HTMLElement>(`#${id}`).hidden = appMode !== "construction";
-  const routes = Object.values(state.operationRoutes || {});
+  required<HTMLElement>("#station-actions").hidden = selectedStations.length === 0 || !["facility", "construction"].includes(appMode) || tool === "station-edit";
+  required<HTMLElement>("#station-rename").hidden = appMode !== "facility";
+  for (const id of ["station-extend", "station-merge", "station-delete", "delete"]) required<HTMLElement>(`#${id}`).hidden = appMode !== "construction";
+  if (tool === "station-edit") required<HTMLElement>("#delete").hidden = true;
+  const routes = Object.values(state.operations);
   const routeSelect = required<HTMLSelectElement>("#route-select");
   if (selectedRouteId && !routes.some((route) => route.id === selectedRouteId)) selectedRouteId = null;
   if (!selectedRouteId && routes.length > 0) selectedRouteId = routes[0].id;
@@ -2954,7 +3265,7 @@ function updateUi(): void {
   if (routes.length === 0) routeSelect.append(new Option("運行経路なし", ""));
   required<HTMLButtonElement>("#train-dispatch").disabled = !selectedRouteId;
   const running = state.operatingTrains.filter((train) => train.state !== "completed").length;
-  const pendingReservations = Object.values(state.trainRuns || {}).filter((r) => r.status === "reserved").length;
+  const pendingReservations = Object.values(state.operationExecutions).filter((r) => r.status === "reserved").length;
   required("#operation-summary").textContent = `経路 ${routes.length} · 運行中 ${running} · 予約中 ${pendingReservations} · 終着 ${state.operatingTrains.length - running}`;
   const connectionMetrics = required<HTMLElement>("#connection-metrics");
   if (draftStartConnectionTrackId) {
@@ -3108,8 +3419,8 @@ function frame(timestamp: number): void {
   }
 
   drawMap(context, state, camera, {
-    showStationAreas: appMode === "facility",
-    selectedStationComplexId, selectedStationAreaId,
+    showStationPlaces: appMode === "facility",
+    selectedStationComplexId, selectedPlaceId,
     draftPoints,
     pointerWorld,
     selectedTrackIds: [...selectedTrackIds],
@@ -3128,8 +3439,13 @@ function frame(timestamp: number): void {
     draftEndConnectionAlignmentIndex,
     stationRangeStart,
     stationScope,
+    stationStopDraft,
+    stationEditId: tool === "station-edit" ? selectedStationId : null,
+    showStationEditHandles: tool === "station-edit",
     placementPreview: placementPreviewState,
     routeBuilderPreview,
+    routeStops: appMode === "route" && (routeUiState.isCreatingRoute || routeUiState.editingRouteId) ? routeUiState.draftStops : null,
+    selectionBox,
   });
   requestAnimationFrame(frame);
 }
@@ -3157,7 +3473,7 @@ async function openTojoDepotMap(): Promise<void> {
     document.title = playableTrial ? "東上線｜近似再現・短編成試験" : sidingTrial ? "上福岡｜小側線の保守車往復試験" : imported ? "東上線｜OSM再取込・未確定駅を表示" : "東武東上線｜車庫・留置線（OSM）";
     const focus = (name: string) => {
       const station = state.stations.find((s) => s.name === name);
-      const tracks = station ? station.stopPoints.map((p) => ({ points: [p.startPosition, p.endPosition] })) : state.tracks;
+      const tracks = station ? usableSpans(state, station).map((span) => ({ points: [span.startPosition, span.endPosition] })) : state.tracks;
       const points = tracks.length ? tracks.flatMap((t) => t.points) : [station!.position];
       const minX = Math.min(...points.map((p) => p.x)), maxX = Math.max(...points.map((p) => p.x));
       const minY = Math.min(...points.map((p) => p.y)), maxY = Math.max(...points.map((p) => p.y));
@@ -3171,7 +3487,7 @@ async function openTojoDepotMap(): Promise<void> {
     nav.setAttribute("role", "region"); nav.setAttribute("aria-label", "検証用の地図移動補助");
     const title = document.createElement("strong"); title.textContent = playableTrial ? "東上線｜近似再現（番線・短編成は仮設定）" : sidingTrial ? "上福岡｜小側線の操作試験" : imported ? "東上線｜OSM再取込（未確定駅を表示）" : "東上線・越生線｜車庫・留置線（OSM）";
     const select = document.createElement("select"); select.setAttribute("aria-label", imported || playableTrial ? "駅・施設へ移動" : "車庫・留置線へ移動");
-    for (const name of ["全線", ...state.stations.filter((s) => imported || playableTrial || s.kind !== "station").map((s) => s.name)]) {
+    for (const name of ["全線", ...state.stations.filter((s) => imported || playableTrial || s.role !== "platform").map((s) => s.name)]) {
       const option = document.createElement("option"); option.value = name; option.textContent = name; select.append(option);
     }
     const requested = new URLSearchParams(location.search).get("focus") ?? (playableTrial ? "池袋" : sidingTrial ? "上福岡留置線" : imported ? "全線" : "森林公園検修区");
@@ -3194,11 +3510,11 @@ async function openTojoStationAreas(loadedResponse?: Response): Promise<void> {
     // focus指定がなければどのグループも選択せず、全グループが入る位置へ合わせる。
     const requested=new URLSearchParams(location.search).get("focus");
     if(requested){
-      const area=state.stationAreas.find((a)=>a.id===requested || a.name===requested);
-      const prefixArea=state.stationAreas.find((a)=>a.name.startsWith(`${requested}・`));
-      const group=area?.complexId??prefixArea?.complexId??state.stationComplexes.find((g)=>g.id===requested)?.id??state.stationComplexes[0].id;
-      focusStationComplex(group,area?.id);
-    } else fitCameraToAreaPoints(state.stationAreas.flatMap((a)=>stationAreaPoints(state,a)));
+      const places=state.stations.filter((s)=>s.complexId);
+      const place=places.find((p)=>p.id===requested || p.name===requested) ?? places.find((p)=>p.name.startsWith(`${requested}・`));
+      const group=place?.complexId??state.stationComplexes.find((g)=>g.id===requested)?.id??state.stationComplexes[0].id;
+      focusStationComplex(group,place?.id);
+    } else fitCameraToAreaPoints(placeRangePoints(state,state.stationComplexes.flatMap((g)=>complexRanges(state,g.id))));
     showMessage("構内の区分を確認・編集するには、最上部の「施設」タブを開く");
   } catch(error){showMessage((error as Error).message,true);}
 }

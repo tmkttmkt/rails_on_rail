@@ -1,5 +1,7 @@
 import { findPhysicalRouteBetweenStops } from "./pathfinding";
 import type { MapState } from "./model";
+import { deleteOperation, validatePlannedStops } from "./operationSchedule";
+import { findSection, resolveStop } from "./stopPosition";
 import type {
   CommercialStopType,
   Route,
@@ -8,12 +10,16 @@ import type {
 } from "./serviceModel";
 
 export interface CreateRouteStopInput {
-  stationId: string;
-  trackId: string;
-  stopPointId?: string;
-  stopPointIndex?: number;
+  id?: string;
+  stationId?: string;
+  trackId?: string;
+  /** 停車区間の指定。省略時はその線路の最初の区間。 */
+  sectionId?: string;
   commercialType?: CommercialStopType;
   dwellSeconds?: number;
+  arrivalTime?: string;
+  departureTime?: string;
+  dayOffset?: number;
 }
 
 export function buildRouteStops(state: MapState, stopInputs: CreateRouteStopInput[]): RouteStop[] {
@@ -21,39 +27,27 @@ export function buildRouteStops(state: MapState, stopInputs: CreateRouteStopInpu
     throw new Error("経路には2駅以上を指定してください");
   }
 
-  return stopInputs.map((input, index) => {
-    const station = state.stations.find((s) => s.id === input.stationId);
-    if (!station) throw new Error(`駅が存在しません: ${input.stationId}`);
-
-    const track = state.tracks.find((t) => t.id === input.trackId);
-    if (!track) throw new Error(`停車線路が存在しません: ${input.trackId}`);
-
-    const stopPointIdx = input.stopPointIndex ?? 0;
-    const stopPoint =
-      input.stopPointId ? station.stopPoints.find((sp) => sp.id === input.stopPointId && sp.trackId === input.trackId) :
-      input.stopPointIndex !== undefined ? station.stopPoints[stopPointIdx] :
-      station.stopPoints.find((sp) => sp.trackId === input.trackId);
-
-    if (!stopPoint || stopPoint.trackId !== input.trackId) {
-      throw new Error(`駅「${station.name}」に線路 ${input.trackId} の停車地点がありません`);
-    }
-
-    const distM = (stopPoint.startDistanceM + stopPoint.endDistanceM) / 2;
+  const stops = stopInputs.map((input, index) => {
+    const sectionId = input.sectionId ?? state.stations.find((s) => s.id === input.stationId)?.sections.find((s) => s.trackId === input.trackId)?.id;
+    if (!sectionId) throw new Error("停車区間がありません。停車区間を指定してください");
+    const { station, section } = findSection(state, sectionId);
+    if ((input.stationId && station.id !== input.stationId) || (input.trackId && section.trackId !== input.trackId)) throw new Error("指定された停車場・線路の停車区間がありません");
     const commType: CommercialStopType = input.commercialType ?? "stop";
     const dwell = commType === "pass" ? 0 : (input.dwellSeconds ?? 30);
 
     return {
-      id: `rstop-${index + 1}-${station.id}`,
+      id: input.id ?? `rstop-${index + 1}-${station.id}`,
       sequence: index + 1,
-      stationId: station.id,
-      trackId: input.trackId,
-      stopPointId: stopPoint.id,
-      stopPointIndex: stopPointIdx,
-      distanceM: distM,
+      sectionId,
       commercialType: commType,
-      dwellSeconds: dwell,
+      dwellSeconds: input.arrivalTime || input.departureTime ? undefined : dwell,
+      arrivalTime: input.arrivalTime,
+      departureTime: input.departureTime,
+      dayOffset: input.dayOffset ?? 0,
     };
   });
+  if (new Set(stops.map(stop => stop.id)).size !== stops.length) throw new Error("停車予定IDが重複しています");
+  return stops;
 }
 
 export function computeRouteLegs(state: MapState, stops: RouteStop[]): { legs: RouteLeg[]; totalDistanceM: number } {
@@ -61,8 +55,8 @@ export function computeRouteLegs(state: MapState, stops: RouteStop[]): { legs: R
   let totalDistanceM = 0;
 
   for (let i = 0; i < stops.length - 1; i++) {
-    const from = stops[i];
-    const to = stops[i + 1];
+    const from = resolveStop(state, stops[i]);
+    const to = resolveStop(state, stops[i + 1]);
 
     if (from.stationId === to.stationId) {
       throw new Error("同じ駅を連続して指定することはできません");
@@ -96,20 +90,21 @@ export function createRoute(
 
   const directionName = (payload.directionName ?? "下り").trim() || "下り";
 
-  const id = payload.id || `route-${state.nextRouteId++}`;
-  if (state.routes[id]) throw new Error(`経路ID ${id} は既に存在します`);
+  const id = payload.id || `route-${state.nextOperationId++}`;
+  if (state.operations[id]) throw new Error(`経路ID ${id} は既に存在します`);
 
   const stops = buildRouteStops(state, payload.stops);
   const { legs, totalDistanceM } = computeRouteLegs(state, stops);
+  validatePlannedStops(stops);
 
   const now = state.clock.currentTimeMs;
-  const route: Route = {
+  const route: import('./serviceModel').Operation = {
+    calendar: { weekdays: [0,1,2,3,4,5,6] },
     id,
     name,
     directionName,
     stops,
     legs,
-    stationIds: stops.map((s) => s.stationId),
     totalDistanceM,
     lengthM: totalDistanceM,
     status: "active",
@@ -117,7 +112,7 @@ export function createRoute(
     updatedAtGameTimeMs: now,
   };
 
-  state.routes[id] = route;
+  state.operations[id] = route;
   return { state, route };
 }
 
@@ -130,7 +125,7 @@ export function updateRoute(
     stops?: CreateRouteStopInput[];
   }
 ): { state: MapState; route: Route; reviewRequiredOperationIds: string[] } {
-  const route = state.routes[payload.id];
+  const route = state.operations[payload.id];
   if (!route) throw new Error(`ERR_ROUTE_NOT_FOUND: 指定された経路 (${payload.id}) が存在しません`);
 
   const reviewRequiredOperationIds: string[] = [];
@@ -148,8 +143,10 @@ export function updateRoute(
 
   if (payload.stops) {
     const newStops = buildRouteStops(state, payload.stops);
-    const { legs, totalDistanceM } = computeRouteLegs(state, newStops);
+    if (!route.parts) validatePlannedStops(newStops);
+    const { legs, totalDistanceM } = route.parts ? { legs: [], totalDistanceM: 0 } : computeRouteLegs(state, newStops);
 
+    route.status = "active";
     route.stops = newStops;
     route.legs = legs;
     route.totalDistanceM = totalDistanceM;
@@ -157,7 +154,7 @@ export function updateRoute(
 
     // Flag all dependent operations as requiring review
     for (const op of Object.values(state.operations || {})) {
-      if (op.routeId === route.id) {
+      if (op.id === route.id) {
         op.requiresReview = true;
         reviewRequiredOperationIds.push(op.id);
       }
@@ -169,17 +166,10 @@ export function updateRoute(
 }
 
 export function deleteRoute(state: MapState, routeId: string): { state: MapState } {
-  const route = state.routes[routeId];
+  const route = state.operations[routeId];
   if (!route) throw new Error(`ERR_ROUTE_NOT_FOUND: 指定された経路 (${routeId}) が存在しません`);
 
-  // Check if any operations reference this route
-  const referencingOperations = Object.values(state.operations || {}).filter((op) => op.routeId === routeId);
-  if (referencingOperations.length > 0) {
-    const opNames = referencingOperations.map((o) => `「${o.name}」`).join(", ");
-    throw new Error(`ERR_REFERENCED_BY_OPERATION: 経路「${route.name}」は運行 ${opNames} から参照されているため削除できません`);
-  }
-
-  delete state.routes[routeId];
+  deleteOperation(state, routeId);
   return { state };
 }
 
@@ -191,14 +181,12 @@ export function duplicateReverseRoute(
     directionName?: string;
   }
 ): { state: MapState; route: Route } {
-  const source = state.routes[payload.sourceRouteId];
+  const source = state.operations[payload.sourceRouteId];
   if (!source) throw new Error(`ERR_ROUTE_NOT_FOUND: 複製元の経路 (${payload.sourceRouteId}) が存在しません`);
+  if (source.parts) throw new Error("参照区間を持つ運行の復路は基準運行の復路を作ってから設定してください");
 
   const reverseStopsInput: CreateRouteStopInput[] = [...source.stops].reverse().map((st) => ({
-    stationId: st.stationId,
-    trackId: st.trackId,
-    stopPointId: st.stopPointId,
-    stopPointIndex: st.stopPointIndex,
+    sectionId: st.sectionId,
     commercialType: st.commercialType,
     dwellSeconds: st.dwellSeconds,
   }));

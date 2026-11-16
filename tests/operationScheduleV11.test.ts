@@ -13,7 +13,7 @@ function setupOperationTestEnvironment() {
   let state: any = createInitialState();
   state.lines = {};
   state.serviceSystems = {};
-  state.routes = {};
+  state.operations = {};
   state.operations = {};
   state.vehicleDuties = {};
   state.nextLineId = 1;
@@ -87,8 +87,8 @@ describe("P3: 運行・複数日ダイヤ (Operation & Multi-Day Scheduling) 単
       calendar: { weekdays: [1, 2, 3, 4, 5] },
     });
 
-    expect(operation.routeId).toBeUndefined();
-    expect(operation.stopTimes).toEqual([]);
+    expect(operation).not.toHaveProperty("routeId");
+    expect(operation.stops).toEqual([]);
   });
   it("UT-OP-01: 運行の経路参照、運行日条件 (カレンダー)、各地点着発時刻が正常に保存される", () => {
     const { state, route } = setupOperationTestEnvironment();
@@ -109,11 +109,11 @@ describe("P3: 運行・複数日ダイヤ (Operation & Multi-Day Scheduling) 単
       ],
     });
 
-    expect(operation.id).toBe("op-1");
+    expect(operation.id).toBe("op-2");
     expect(operation.name).toBe("普通 101M");
     expect(operation.operationNumber).toBe("101M");
     expect(operation.calendar.weekdays).toEqual([1, 2, 3, 4, 5]);
-    expect(operation.stopTimes).toHaveLength(3);
+    expect(operation.stops).toHaveLength(3);
     expect(operation.requiresReview).toBe(false);
   });
 
@@ -132,8 +132,8 @@ describe("P3: 運行・複数日ダイヤ (Operation & Multi-Day Scheduling) 単
       ],
     });
 
-    expect(nightTrain.stopTimes[1].dayOffset).toBe(1);
-    expect(nightTrain.stopTimes[2].dayOffset).toBe(2);
+    expect(nightTrain.stops[1].dayOffset).toBe(1);
+    expect(nightTrain.stops[2].dayOffset).toBe(2);
 
     // Invalid time order: departure after midnight with dayOffset=0 while previous was 23:50 (dayOffset=0)
     expect(() =>
@@ -171,13 +171,15 @@ describe("P3: 運行・複数日ダイヤ (Operation & Multi-Day Scheduling) 単
       timeShiftMinutes: 600,
     });
 
-    expect(eveningOp.routeId).toBe(route.id);
-    expect(eveningOp.stopTimes[0].departureTime).toBe("16:00:00");
-    expect(eveningOp.stopTimes[1].arrivalTime).toBe("16:30:00");
-    expect(eveningOp.stopTimes[2].arrivalTime).toBe("17:10:00");
+    expect(eveningOp).not.toHaveProperty("routeId");
+    expect(eveningOp.stops[0].departureTime).toBe("16:00:00");
+    expect(eveningOp.stops[1].arrivalTime).toBe("16:30:00");
+    expect(eveningOp.stops[2].arrivalTime).toBe("17:10:00");
 
-    // Both operations share the same route
-    expect(morningOp.routeId).toBe(eveningOp.routeId);
+    // The copied operation owns independent geometry and stops.
+    expect(morningOp.legs).toEqual(eveningOp.legs);
+    expect(morningOp.legs).not.toBe(eveningOp.legs);
+    expect(morningOp.stops).not.toBe(eveningOp.stops);
   });
 
   it("運行の更新・レビュー確認と、運用参照中の削除保護が機能する", () => {

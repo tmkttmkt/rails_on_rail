@@ -21,16 +21,16 @@ describe("Service Domain Full Flow (v11 Integration)", () => {
       {
         id: "st-tokyo",
         name: "東京",
-        kind: "station",
+        role: "platform" as const, basis: "source" as const,
         position: { x: 100, y: 0 },
-        stopPoints: [{ id: "sp-tokyo", trackId: "track-1", startDistanceM: 50, endDistanceM: 150, startPosition: { x: 50, y: 0 }, endPosition: { x: 150, y: 0 }, direction: "both" }],
+        sections: [{ id: "sp-tokyo", trackId: "track-1", startM: 50, endM: 150 }],
       },
       {
         id: "st-yokohama",
         name: "横浜",
-        kind: "station",
+        role: "platform" as const, basis: "source" as const,
         position: { x: 1800, y: 0 },
-        stopPoints: [{ id: "sp-yokohama", trackId: "track-1", startDistanceM: 1750, endDistanceM: 1850, startPosition: { x: 1750, y: 0 }, endPosition: { x: 1850, y: 0 }, direction: "both" }],
+        sections: [{ id: "sp-yokohama", trackId: "track-1", startM: 1750, endM: 1850 }],
       }
     );
 
@@ -86,7 +86,7 @@ describe("Service Domain Full Flow (v11 Integration)", () => {
       },
     });
     state = rRoute.state;
-    const route = state.routes["route-tokyo-yokohama"];
+    const route = state.operations["route-tokyo-yokohama"];
     expect(route).toBeDefined();
     expect(route.stops).toHaveLength(2);
 
@@ -110,7 +110,7 @@ describe("Service Domain Full Flow (v11 Integration)", () => {
     state = rOp.state;
     const op = state.operations["op-101m"];
     expect(op).toBeDefined();
-    expect(op.lineAssignments).toEqual([{ lineId: "line-jt", serviceSystemId: sysId }]);
+    expect(op.serviceSystemId).toBe(sysId);
 
     // 6. Create VehicleDuty with continuity and default formation
     const rDuty = executeCommand(state, {

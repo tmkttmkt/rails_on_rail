@@ -57,16 +57,16 @@ describe("Service Planning UI Panels (v11)", () => {
       {
         id: "st-tokyo",
         name: "東京",
-        kind: "station",
+        role: "platform" as const, basis: "source" as const,
         position: { x: 100, y: 0 },
-        stopPoints: [{ id: "sp-tokyo", trackId: "track-1", startDistanceM: 50, endDistanceM: 150, startPosition: { x: 50, y: 0 }, endPosition: { x: 150, y: 0 }, direction: "both" }],
+        sections: [{ id: "sp-tokyo", trackId: "track-1", startM: 50, endM: 150 }],
       },
       {
         id: "st-shinagawa",
         name: "品川",
-        kind: "station",
+        role: "platform" as const, basis: "source" as const,
         position: { x: 800, y: 0 },
-        stopPoints: [{ id: "sp-shinagawa", trackId: "track-1", startDistanceM: 750, endDistanceM: 850, startPosition: { x: 750, y: 0 }, endPosition: { x: 850, y: 0 }, direction: "both" }],
+        sections: [{ id: "sp-shinagawa", trackId: "track-1", startM: 750, endM: 850 }],
       }
     );
 
@@ -137,8 +137,8 @@ describe("Service Planning UI Panels (v11)", () => {
     const uiState = createInitialRouteUiState();
 
     const leftHtml = renderRouteLeftPanel(state, uiState);
-    expect(leftHtml).toContain("経路一覧");
-    expect(leftHtml).toContain("＋ 経路追加");
+    expect(leftHtml).toContain("運行一覧");
+    expect(leftHtml).toContain("＋ 運行追加");
     expect(leftHtml).toContain("東海道本線 下り快速");
     expect(leftHtml).toContain("下り");
 

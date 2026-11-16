@@ -7,6 +7,10 @@ updated: 2026-08-11
 
 # src/simulation — シミュレーションモジュール
 
+接続点の現在仕様は[接続点・継目・分岐器](../features/junctions.md)と[実体関係図](data-model.md)を参照する。以下の旧プロトタイプの型抜粋は現行モデルを網羅しない。
+
+接続点の現在仕様は[接続点・継目・分岐器](../features/junctions.md)と[実体関係図](data-model.md)を参照する。以下の旧プロトタイプの型抜粋は現行モデルを網羅しない。
+
 DOM・Canvas・UIフレームワークへ依存しない純粋なゲームロジック層。
 
 留置配置の現在仕様は[編成の留置配置](../features/stabling-placement.md)を参照する。

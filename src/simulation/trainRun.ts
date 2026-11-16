@@ -1,3 +1,5 @@
+import { requireAssignableFormation, getRuntimeFormation } from "./fleet";
+import { getResolvedRoute, resolveRunRoute } from "./stopPosition";
 import { getFormationLengthM, type Formation } from "./fleet";
 import type {
   MapState,
@@ -8,7 +10,8 @@ import type {
   VehiclePlacement,
 } from "./model";
 import { pointAtTrackDistance } from "./operations";
-import { formatServiceDateUtc } from "./serviceModel";
+import { formatServiceDateUtc, getStopDwellSeconds } from "./serviceModel";
+import { usableSpans } from "./stationPlaces";
 
 export interface ReserveOperationExecutionInput {
   id?: string;
@@ -35,12 +38,12 @@ export function validateOperationExecutionReservation(
     throw new Error(`ERR_OPERATION_NOT_FOUND: 指定された運行 (${input.operationId}) が存在しません。`);
   }
 
-  if (!operation.routeId) {
+  if (getResolvedRoute(state, operation.id)!.stops.length < 2) {
     throw new Error("ERR_OPERATION_INCOMPLETE: 運行に経路が設定されていません。");
   }
-  const route = state.routes[operation.routeId];
-  if (!route) {
-    throw new Error(`ERR_ROUTE_NOT_FOUND: 指定された経路 (${operation.routeId}) が存在しません。`);
+  const route = getResolvedRoute(state, operation.id);
+  if (!route || route.status !== "active") {
+    throw new Error(`ERR_ROUTE_NOT_FOUND: 指定された経路 (${operation.id}) が存在しません。`);
   }
 
   const formationId =
@@ -51,7 +54,7 @@ export function validateOperationExecutionReservation(
     throw new Error("ERR_FORMATION_NOT_SPECIFIED: 運行に使用する編成が指定されていません。");
   }
 
-  const formation = state.fleet.formations.find((f) => f.id === formationId);
+  const formation = requireAssignableFormation(state.fleet, formationId);
   if (!formation) {
     throw new Error(`ERR_FORMATION_NOT_FOUND: 指定された編成 (${formationId}) が存在しません。`);
   }
@@ -109,6 +112,7 @@ export function validateOperationExecutionReservation(
     }
   }
 
+  resolveRunRoute(state, route, formation.id, operation.id);
   return { operation, route, formation, placement };
 }
 
@@ -122,6 +126,7 @@ export function reserveOperationExecution(
   const now = state.clock.currentTimeMs;
   const schedTime = input.scheduledDepartureTimeMs ?? now;
   const serviceDate = input.serviceDate || formatServiceDateUtc(schedTime);
+  for (const segment of route.couplings ?? []) if (!Object.values(state.operationExecutions).some(e => e.operationId === segment.operationId && e.serviceDate === serviceDate && ["planned", "reserved", "operating"].includes(e.status))) throw new Error("併結の基準運行を同じ運転日で先に予定・予約してください");
   const isImmediate = schedTime <= now;
 
   const execution: OperationExecution = {
@@ -147,28 +152,30 @@ export function reserveOperationExecution(
   }
 
   state.operationExecutions[execution.id] = execution;
+  resolveRunRoute(state, route, formation.id, operation.id);
   return { execution, operatingTrain };
 }
 
 export function startOperationExecution(
   state: MapState,
   execution: OperationExecution,
-  route: Route,
+  planRoute: Route,
   placement: VehiclePlacement,
   formation: Formation
 ): OperatingTrain {
+  const route = resolveRunRoute(state, planRoute, formation.id, execution.operationId);
   const firstTrackId = route.stops?.[0]?.trackId || route.legs[0]?.tracks[0]?.trackId || placement.trackId;
   const firstDistanceM = route.stops?.[0]?.distanceM || 0;
   const startPos = pointAtTrackDistance(state, firstTrackId, firstDistanceM);
 
-  const initialDwell = execution.dwellSeconds ?? route.stops?.[0]?.dwellSeconds ?? 5;
+  const initialDwell = execution.dwellSeconds ?? getStopDwellSeconds(route.stops[0]);
   const trainId = `operating-train-${state.nextOperatingTrainId++}`;
 
   const train: OperatingTrain = {
     id: trainId,
     name: formation.name,
     formationId: formation.id,
-    routeId: route.id,
+    operationId: execution.operationId,
     trainRunId: execution.id,
     operationExecutionId: execution.id,
     speedKph: execution.requestedSpeedKph,
@@ -219,15 +226,15 @@ export function revalidateOperationExecutionDeparture(
     throw new Error(`ERR_OPERATION_NOT_FOUND: 運行 (${exec.operationId}) が存在しません。`);
   }
 
-  if (!op.routeId) {
+  if (getResolvedRoute(state, op.id)!.stops.length < 2) {
     throw new Error("ERR_OPERATION_INCOMPLETE: 運行に経路が設定されていません。");
   }
-  const route = state.routes[op.routeId];
+  const route = getResolvedRoute(state, op.id);
   if (!route || route.status !== "active") {
-    throw new Error(`ERR_ROUTE_NOT_FOUND: 経路 (${op.routeId}) が存在しないか無効です。`);
+    throw new Error(`ERR_ROUTE_NOT_FOUND: 経路 (${op.id}) が存在しないか無効です。`);
   }
 
-  const formation = state.fleet.formations.find((f) => f.id === exec.formationId);
+  const formation = getRuntimeFormation(state.fleet, exec.formationId);
   if (!formation || formation.vehicles.length === 0) {
     throw new Error(`ERR_FORMATION_NOT_FOUND: 編成 (${exec.formationId}) が存在しないか空です。`);
   }
@@ -265,6 +272,7 @@ export function revalidateOperationExecutionDeparture(
     throw new Error("ERR_INVALID_SPEED: 要求速度が無効です。");
   }
 
+  resolveRunRoute(state, route, formation.id, op.id);
   return { route, formation, placement };
 }
 
@@ -300,22 +308,26 @@ export function tickOperationExecutions(state: MapState, _elapsedSeconds: number
     }
 
     // Auto-place formation at destination station if space permits
+    if (train.completionPlacementHandled) continue;
+    if (state.vehiclePlacements.some(p => p.formationId === train.formationId)) { train.completionPlacementHandled = true; continue; }
     if (!state.vehiclePlacements.some((p) => p.formationId === train.formationId)) {
-      const route = state.routes[train.routeId];
+      const planRoute = state.operations[train.operationId];
+      const route = planRoute ? resolveRunRoute(state, planRoute, train.formationId, exec?.operationId) : undefined;
       if (route && route.stops.length >= 2) {
         const lastStop = route.stops.at(-1)!;
         const station = state.stations.find((s) => s.id === lastStop.stationId);
         const targetTrackId = lastStop.trackId;
 
         if (station && targetTrackId) {
+          const spans = usableSpans(state, station);
           const stopPoint =
-            (lastStop.stopPointId ? station.stopPoints.find((sp) => sp.id === lastStop.stopPointId) : undefined) ||
-            station.stopPoints.find((sp) => sp.trackId === targetTrackId) ||
-            station.stopPoints[0];
-          const formation = state.fleet.formations.find((f) => f.id === train.formationId);
+            (lastStop.sectionId ? spans.find((span) => span.sectionId === lastStop.sectionId) : undefined) ||
+            spans.find((span) => span.trackId === targetTrackId) ||
+            spans[0];
+          const formation = getRuntimeFormation(state.fleet, train.formationId);
 
           if (stopPoint && formation && formation.vehicles.length > 0) {
-            const centerDistanceM = (stopPoint.startDistanceM + stopPoint.endDistanceM) / 2;
+            const centerDistanceM = lastStop.distanceM;
             const { lengthM: formationLengthM } = getFormationLengthM(state.fleet, formation);
             const occupiedStartDistanceM = centerDistanceM - formationLengthM / 2;
             const occupiedEndDistanceM = centerDistanceM + formationLengthM / 2;
@@ -336,84 +348,33 @@ export function tickOperationExecutions(state: MapState, _elapsedSeconds: number
                 centerDistanceM,
                 occupiedStartDistanceM,
                 occupiedEndDistanceM,
-                orientation: "forward",
+                orientation: route.legs.at(-1)!.tracks.at(-1)!.direction,
               });
+              train.completionPlacementHandled = true;
             }
           }
         }
       }
     }
   }
+  // Automatic duties keep one unit across all runs, including terminal reversal.
+  const planned = Object.values(state.operationExecutions).filter(e => e.status === "planned" && e.scheduledDepartureTimeMs <= now).sort((a,b) => a.scheduledDepartureTimeMs-b.scheduledDepartureTimeMs || a.id.localeCompare(b.id));
+  for (const exec of planned) {
+    const previous = Object.values(state.operationExecutions).filter(e => e.id !== exec.id && e.formationId === exec.formationId && (e.scheduledDepartureTimeMs < exec.scheduledDepartureTimeMs || (e.scheduledDepartureTimeMs === exec.scheduledDepartureTimeMs && e.id.localeCompare(exec.id) < 0)));
+    if (previous.some(e => ["planned", "reserved", "operating"].includes(e.status))) continue;
+    if (previous.some(e => e.vehicleDutyExecutionId === exec.vehicleDutyExecutionId && ["failed", "cancelled"].includes(e.status))) { exec.status = "failed"; exec.failureReason = "同じ運用の前便が失敗・運休しています"; continue; }
+    const placement = state.vehiclePlacements.find(p => p.formationId === exec.formationId);
+    if (!placement) { exec.failureReason = "前便の再配置待ち"; continue; }
+    try {
+      placement.orientation = getResolvedRoute(state, exec.operationId)!.legs[0].tracks[0].direction;
+      const result = revalidateOperationExecutionDeparture(state, exec);
+      startOperationExecution(state, exec, result.route, result.placement, result.formation);
+      exec.failureReason = undefined;
+    } catch (error) { exec.status = "failed"; exec.failureReason = error instanceof Error ? error.message : String(error); }
+    exec.updatedAtGameTimeMs = now;
+  }
 }
 
 function startDwellFromRoute(route: Route): number {
-  return route.stops?.[0]?.dwellSeconds ?? 5;
+  return getStopDwellSeconds(route.stops[0]);
 }
-
-// Backward-compatible wrappers for existing code and tests
-export function validateTrainRunCreation(state: MapState, input: any): any {
-  // Find or create operation for routeId
-  let op = Object.values(state.operations || {}).find((o) => o.routeId === input.routeId);
-  if (!op) {
-    const route = state.routes[input.routeId];
-    if (route) {
-      op = {
-        id: `op-${input.routeId}`,
-        name: `運行 ${route.name}`,
-        routeId: route.id,
-        calendar: { weekdays: [0, 1, 2, 3, 4, 5, 6] },
-        stopTimes: route.stops.map((st) => ({
-          routeStopId: st.id,
-          departureTime: "08:00:00",
-          dayOffset: 0,
-        })),
-      };
-      state.operations[op.id] = op;
-    }
-  }
-
-  return validateOperationExecutionReservation(state, {
-    operationId: op?.id || `op-${input.routeId}`,
-    formationId: input.formationId,
-    scheduledDepartureTimeMs: input.scheduledDepartureTimeMs,
-    requestedSpeedKph: input.requestedSpeedKph,
-    dwellSeconds: input.dwellSeconds,
-  });
-}
-
-export function createTrainRun(state: MapState, input: any): { run: OperationExecution; operatingTrain?: OperatingTrain } {
-  let op = Object.values(state.operations || {}).find((o) => o.routeId === input.routeId);
-  if (!op) {
-    const route = state.routes[input.routeId];
-    if (route) {
-      op = {
-        id: `op-${input.routeId}`,
-        name: `運行 ${route.name}`,
-        routeId: route.id,
-        calendar: { weekdays: [0, 1, 2, 3, 4, 5, 6] },
-        stopTimes: route.stops.map((st) => ({
-          routeStopId: st.id,
-          departureTime: "08:00:00",
-          dayOffset: 0,
-        })),
-      };
-      state.operations[op.id] = op;
-    }
-  }
-
-  const { execution, operatingTrain } = reserveOperationExecution(state, {
-    id: input.id,
-    operationId: op?.id || `op-${input.routeId}`,
-    formationId: input.formationId,
-    scheduledDepartureTimeMs: input.scheduledDepartureTimeMs,
-    requestedSpeedKph: input.requestedSpeedKph,
-    dwellSeconds: input.dwellSeconds,
-  });
-
-  return { run: execution, operatingTrain };
-}
-
-export const startTrainRunExecution = startOperationExecution as any;
-export const cancelTrainRun = cancelOperationExecution as any;
-export const revalidateTrainRunDeparture = revalidateOperationExecutionDeparture as any;
-export const tickTrainRuns = tickOperationExecutions;

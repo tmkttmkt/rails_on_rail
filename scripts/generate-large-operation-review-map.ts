@@ -97,7 +97,7 @@ const createOperation = (
   lineAssignments?: Array<{ lineId: string; serviceSystemId?: string }>,
   weekdays: number[] = [1, 2, 3, 4, 5],
 ): void => {
-  const route = state.routes[routeId];
+  const route = state.operations[routeId];
   if (!route || route.stops.length !== times.length) throw new Error(`運行 ${id} の経路・時刻数が不一致です`);
   run({ type: "operation.create", payload: {
     id, operationNumber: number, name, routeId, calendar: { weekdays }, lineAssignments,
@@ -184,9 +184,9 @@ console.log(JSON.stringify({
   stations: state.stations.length,
   lines: Object.keys(state.lines).length,
   serviceSystems: Object.keys(state.serviceSystems).length,
-  routes: Object.keys(state.routes).length,
+  routes: Object.keys(state.operations).length,
   operations: Object.keys(state.operations).length,
-  unassignedOperations: Object.values(state.operations).filter((operation) => !operation.lineAssignments?.length).length,
+  unassignedOperations: Object.values(state.operations).filter((operation) => !operation.serviceSystemId).length,
   vehicleDuties: Object.keys(state.vehicleDuties).length,
   formations: state.fleet.formations.length,
 }, null, 2));

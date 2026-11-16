@@ -12,8 +12,8 @@ export function prepareYardScenario(original: MapState): MapState {
   const groupLength = vehicleCatalog.getVehicleDesign("prototype-yard-wagon-1520").dimensions!.lengthOverCouplersM! * config.wagonsPerDestination;
   const totalLength = groupLength * 2 + vehicleCatalog.getVehicleDesign("prototype-yard-locomotive-1520").dimensions!.lengthOverCouplersM!;
   const branchHead = totalLength + config.branchClearanceM;
-  for (const turnout of original.turnouts) {
-    const j = original.junctions.find((j) => j.id === turnout.junctionId)!;
+  for (const turnout of original.junctions.filter((j) => j.kind === "turnout")) {
+    const j = turnout;
     const base = j.ports.find((p) => p.trackId === turnout.throughTrackId), branch = j.ports.find((p) => p.trackId === turnout.divergingTrackId);
     if (!base || !branch || branch.location === "interior") continue;
     const direction = branch.location === "start" ? 1 : -1;

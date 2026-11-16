@@ -5,7 +5,7 @@ import {
   addStopPatternEntry,
   buildRouteStopsInput,
   getExactStopPointOptions,
-  getPreflightInspectionResult,
+  getRoutePreflightInspection,
   removeStopPatternEntry,
   reorderStopPatternEntries,
   toggleLineMembership,
@@ -59,7 +59,7 @@ function createTestTopology(): MapState {
   return state;
 }
 
-describe("Line and Operation UI Helpers & Direction Commands", () => {
+describe("路線・運行計画のUI補助関数", () => {
   it("toggles multi-line memberships correctly", () => {
     let lineIds = ["line-1"];
     lineIds = toggleLineMembership(lineIds, "line-2", true);
@@ -102,92 +102,8 @@ describe("Line and Operation UI Helpers & Direction Commands", () => {
     expect(entries[0].stationId).toBe("station-2");
   });
 
-  it("executes servicePattern.addDirection, updateDirection, and deleteDirection commands", () => {
-    let state = createTestTopology();
-
-    // Create ServicePattern
-    state = executeCommand(state, {
-      type: "servicePattern.create",
-      payload: { id: "sp-1", name: "快速", type: "rapid", lineIds: ["line-1", "line-2"] },
-    }).state;
-
-    expect(state.servicePatterns["sp-1"].lineIds).toEqual(["line-1", "line-2"]);
-
-    // Add Direction
-    state = executeCommand(state, {
-      type: "servicePattern.addDirection",
-      payload: {
-        servicePatternId: "sp-1",
-        directionName: "下り",
-        stopPatternStops: [
-          { stationId: "station-1", commercialType: "stop", dwellSeconds: 30 },
-          { stationId: "station-2", commercialType: "stop", dwellSeconds: 20 },
-        ],
-      },
-    }).state;
-
-    const sp = state.servicePatterns["sp-1"];
-    expect(sp.directions).toHaveLength(1);
-    const dir = sp.directions[0];
-    expect(dir.name).toBe("下り");
-
-    const spat = state.stopPatterns[dir.stopPatternId];
-    expect(spat.stops).toHaveLength(2);
-
-    // Update Direction (rename & update stop pattern entries)
-    state = executeCommand(state, {
-      type: "servicePattern.updateDirection",
-      payload: {
-        servicePatternId: "sp-1",
-        directionId: dir.id,
-        directionName: "下り (高尾方面)",
-        stopPatternStops: [
-          { stationId: "station-1", commercialType: "stop", dwellSeconds: 45 },
-          { stationId: "station-2", commercialType: "pass", dwellSeconds: 0 },
-        ],
-      },
-    }).state;
-
-    expect(state.servicePatterns["sp-1"].directions[0].name).toBe("下り (高尾方面)");
-    const updatedSpat = state.stopPatterns[dir.stopPatternId];
-    expect(updatedSpat.stops[0].defaultDwellSeconds).toBe(45);
-    expect(updatedSpat.stops[1].commercialType).toBe("pass");
-
-    // Delete Direction
-    state = executeCommand(state, {
-      type: "servicePattern.deleteDirection",
-      payload: {
-        servicePatternId: "sp-1",
-        directionId: dir.id,
-      },
-    }).state;
-
-    expect(state.servicePatterns["sp-1"].directions).toHaveLength(0);
-    expect(state.stopPatterns[dir.stopPatternId]).toBeUndefined();
-  });
-
-  it("generates exact stopPoint options and evaluates preflight inspection", () => {
-    let state = createTestTopology();
-
-    // Create ServicePattern & Direction
-    state = executeCommand(state, {
-      type: "servicePattern.create",
-      payload: { id: "sp-1", name: "各停", type: "local", lineIds: ["line-1"] },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.addDirection",
-      payload: {
-        servicePatternId: "sp-1",
-        directionName: "下り",
-        stopPatternStops: [
-          { stationId: "station-1", commercialType: "stop", dwellSeconds: 30 },
-          { stationId: "station-2", commercialType: "stop", dwellSeconds: 30 },
-        ],
-      },
-    }).state;
-
-    const dir = state.servicePatterns["sp-1"].directions[0];
+  it("停車地点の候補を出し、経路の発車前検査を通す", () => {
+    const state = createTestTopology();
 
     const optionsSt1 = getExactStopPointOptions(state, "station-1");
     expect(optionsSt1).toHaveLength(1);
@@ -196,7 +112,7 @@ describe("Line and Operation UI Helpers & Direction Commands", () => {
 
     const stopsInput = buildRouteStopsInput(
       {
-        "station-1": { trackId: "track-1", stopPointId: optionsSt1[0].id, commercialType: "stop", dwellSeconds: 30 },
+        "station-1": { trackId: "track-1", sectionId: optionsSt1[0].id, commercialType: "stop", dwellSeconds: 30 },
         "station-2": { trackId: "track-2", commercialType: "stop", dwellSeconds: 30 },
       },
       [
@@ -205,13 +121,12 @@ describe("Line and Operation UI Helpers & Direction Commands", () => {
       ]
     );
 
-    const inspection = getPreflightInspectionResult(state, {
-      servicePatternId: "sp-1",
-      directionId: dir.id,
-      stops: stopsInput,
-    });
+    const inspection = getRoutePreflightInspection(state, { stops: stopsInput });
 
     expect(inspection.valid).toBe(true);
-    expect(inspection.summary?.totalDistanceM).toBeGreaterThan(0);
+    expect(inspection.details?.type).toBe("route");
+    if (inspection.details?.type === "route") {
+      expect(inspection.details.data.totalDistanceM).toBeGreaterThan(0);
+    }
   });
 });

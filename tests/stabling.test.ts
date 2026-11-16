@@ -9,7 +9,7 @@ function setup(turnout = false, side: "left" | "right" = "right"): MapState {
   const run = (command: MapCommand) => { state = executeCommand(state, command).state; };
   run({ type: "track.create", kind: "side", geometry: "straight", points: [{ x: 0, y: 0 }, { x: 1000, y: 0 }] });
   if (turnout) run({ type: "turnout.create", trackId: "track-1", position: { x: 300, y: 0 }, typeId: "turnout-no12", side });
-  run({ type: "station.createRange", name: "留置試験", kind: "depot", trackId: "track-1", startPosition: { x: 20, y: 0 }, endPosition: { x: 980, y: 0 }, includeTrackGroup: false });
+  run({ type: "station.createRange", name: "留置試験", role: "workshop", trackId: "track-1", startPosition: { x: 20, y: 0 }, endPosition: { x: 980, y: 0 }, includeTrackGroup: false });
   run({ type: "fleet.formation-template.acquire", templateId: "test-single-locomotive" });
   return state;
 }
@@ -35,7 +35,7 @@ describe("留置配置の安全範囲", () => {
 
   it("分岐線の表示範囲も近接区間を除き、継目のない線路は変更しない", () => {
     const state = setup(true);
-    const branch = state.tracks.find((t) => t.id === state.turnouts[0].divergingTrackId)!;
+    const branch = state.tracks.find((t) => t.id === state.junctions.filter((j) => j.kind === "turnout")[0].divergingTrackId)!;
     const spans = getUsableStablingSpans(state, branch, 0, 80);
     expect(spans).toHaveLength(1);
     expect(spans[0].startM).toBeGreaterThan(10);
@@ -65,8 +65,8 @@ describe("留置配置の安全範囲", () => {
 
   it("分岐線側でも近接区間を拒否し、離れた位置は許可する", () => {
     let state = setup(true);
-    const track = state.tracks.find((t) => t.id === state.turnouts[0].divergingTrackId)!;
-    state = executeCommand(state, { type: "station.createRange", name: "分岐側", kind: "depot", trackId: track.id,
+    const track = state.tracks.find((t) => t.id === state.junctions.filter((j) => j.kind === "turnout")[0].divergingTrackId)!;
+    state = executeCommand(state, { type: "station.createRange", name: "分岐側", role: "workshop", trackId: track.id,
       startPosition: track.points[0], endPosition: track.points[track.points.length - 1], includeTrackGroup: false }).state;
     const stationId = state.stations[state.stations.length - 1].id;
     expect(() => place(state, 10, track.id, stationId)).toThrow(/必要間隔/);
@@ -75,7 +75,7 @@ describe("留置配置の安全範囲", () => {
 
   it("端点どうしの継目は分岐として扱わない", () => {
     const state = setup();
-    state.junctions.push({ id: "joint-test", position: { x: 0, y: 0 }, ports: [
+    state.junctions.push({ id: "joint-test", kind: "joint", position: { x: 0, y: 0 }, ports: [
       { trackId: "track-1", location: "start", distanceM: 0 },
       { trackId: "other", location: "end", distanceM: 20 },
     ] });
@@ -83,25 +83,23 @@ describe("留置配置の安全範囲", () => {
   });
   it("同一線路の離れた留置区間を保存し、後方の区間へ配置できる", () => {
     const state = setup();
-    const station = state.stations[0], first = station.stopPoints[0];
-    first.endDistanceM = 200; first.endPosition = { x: 200, y: 0 };
-    station.stopPoints.push({ ...first, id: "second-range", startDistanceM: 600, endDistanceM: 980, startPosition: { x: 600, y: 0 }, endPosition: { x: 980, y: 0 } });
+    const station = state.stations[0], first = station.sections[0];
+    first.endM = 200; station.sections.push({ ...first, id: "second-range", startM: 600, endM: 980 });
     const restored = parseMapState(serializeMapState(state));
     expect(place(restored, 800).state.vehiclePlacements).toHaveLength(1);
     expect(() => place(restored, 400)).toThrow(/停車範囲外/);
-    station.stopPoints[1].startDistanceM = 100;
+    station.sections[1].startM = 100;
     expect(() => parseMapState(serializeMapState(state))).toThrow(/重複/);
   });
 
   it("施設を統合しても離れた区間の間を留置範囲にしない", () => {
-    const state = setup(), first = state.stations[0].stopPoints[0];
-    first.endDistanceM = 200; first.endPosition = { x: 200, y: 0 };
-    state.stations.push({ ...structuredClone(state.stations[0]), id: "station-2", stopPoints: [{ ...first, id: "second-range", startDistanceM: 600, endDistanceM: 980, startPosition: { x: 600, y: 0 }, endPosition: { x: 980, y: 0 } }] });
+    const state = setup(), first = state.stations[0].sections[0];
+    first.endM = 200; state.stations.push({ ...structuredClone(state.stations[0]), id: "station-2", sections: [{ ...first, id: "second-range", startM: 600, endM: 980 }] });
     state.nextStationId = 3;
     const merged = executeCommand(state, { type: "station.merge", stationIds: state.stations.map((s) => s.id) }).state;
-    expect(merged.stations[0].stopPoints).toHaveLength(2);
+    expect(merged.stations[0].sections).toHaveLength(2);
     expect(() => place(merged, 400)).toThrow(/停車範囲外/);
-    expect(parseMapState(serializeMapState(merged)).stations[0].stopPoints).toHaveLength(2);
+    expect(parseMapState(serializeMapState(merged)).stations[0].sections).toHaveLength(2);
   });
 
 });

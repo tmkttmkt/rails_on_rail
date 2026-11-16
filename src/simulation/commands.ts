@@ -1,15 +1,25 @@
-import { executeStationAreaCommand, assertAreaAllowsStabling, type StationAreaCommand } from "./stationAreas";
+import { executeStockEditing, type StockEditingCommand } from "./stockEditing";
+import { purchaseVehicles,type PurchaseCommand } from "./procurement";
+import { assertStockUnplaced, getVehicleLocation } from "./vehicleRows";
+import { allocateDuties, type AllocationReport } from "./dutyAllocation";
+import { executeOperatingFormationCommand, type OperatingFormationCommand } from "./operatingFormation";
+import { assertOperationCanChange, setOperationParts, validateOperationParts } from "./operationParts";
+import { getRuntimeFormation,requireAssignableFormation } from "./fleet";
+import { assertPlaceAllowsStabling, assignSectionIds, executeStationPlaceCommand, mergeRanges, placeCenterPosition, stationOwnsRanges, type StationPlaceCommand } from "./stationPlaces";
 import { executeFacilityCommand, type FacilityCommand } from "./facilities";
-import { SIMULATION_SPEEDS, createInitialState, getFormationOperationalStatus, type MapState, type Point, type SimulationSpeed, type Track, type TrackGeometry, type TrackGroup, type TrackJunctionPortLocation, type Turnout, type TurnoutSide, type StationKind, type TrackKind, STATION_KINDS, TRACK_KINDS } from "./model";
+import { executeStationSectionEdit, type StationSectionEditCommand } from "./stationStopEditing";
+import { splitTrack } from "./trackSplit";
+import { executeSpecialFacilityCommand, type SpecialFacilityCommand } from "./specialFacilities";
+import { SIMULATION_SPEEDS, createInitialState, getFormationOperationalStatus, type MapState, type Point, type SimulationSpeed, type Track, type TrackGeometry, type TrackGroup, type TrackJunctionPortLocation, type TurnoutSide, type StationRole, type TrackKind, STABLING_ROLES, STATION_ROLES, TRACK_KINDS } from "./model";
 import { trackCatalog, type TrackSpecification } from "../data/trackCatalog";
 import { vehicleCatalog } from "../data/vehicleCatalog";
 import { assertStablingClearOfJunctions } from "./stabling";
 import { formationTemplateCatalog } from "../data/formationTemplateCatalog";
+import { alignPathEndsToConnection, alignPathsToConnection, centeredConnectionCandidateIndex, findTrackGroup, groupTrackIds, orderedEndTargetIds, pairByAlignment } from "./trackBundle";
 import { TANGENT_ANGLE_TOLERANCE_RAD, TURNOUT_TANGENT_BASELINE_M, analyzeLine, calculateTangentAngleDifferenceRad, closestPointOnSegment, createParallelLines, getTrackPortTangent, getTrackTangentAtPosition, isTangentContinuous, polylineOverlapLength, recommendedCantMm, sampleTrack } from "./geometry";
 import { advanceOperatingTrains, createOperationRoute } from "./operations";
 import { assertAllAdjacentConnections, assertMechanicalConnection, formationWarnings, getFormationLengthM, type Formation, type Orientation, type Placement, type VehicleUnit } from "./fleet";
-import { assertStationCanBeDeleted, assertTrackCanBeDeletedOrShortened, assertServicePatternCanBeDeleted } from "./guards";
-import { buildOperationRoute } from "./pathfinding";
+import { assertStationCanBeDeleted, assertTrackCanBeDeletedOrShortened } from "./guards";
 import { cancelOperationExecution, reserveOperationExecution, tickOperationExecutions } from "./trainRun";
 import {
   createLine,
@@ -45,24 +55,32 @@ import {
 import type { ServiceDomainCommand } from "./serviceCommands";
 import { advanceYard, executeYardCommand, type YardCommand } from "./yard";
 
+/** stationPlaces.ts が受け持つ命令。station.* は建設側にも残るため、接頭辞ではなく名前で振り分ける。 */
+const STATION_PLACE_COMMANDS = new Set(["station.register", "station.setRole", "station.setComplex", "station.split"]);
+
 export type MapCommand =
-  | StationAreaCommand
+  | PurchaseCommand
+  | StationPlaceCommand
+  | StationSectionEditCommand
+  | SpecialFacilityCommand
   | FacilityCommand
+  | StockEditingCommand
+  | {type:"shunting.order";rowId:string;trackId:string;distanceM:number;speedKph?:number;mode?:"powered"|"rolling"}
   | YardCommand
   | { type: "track.create"; kind?: TrackKind; geometry: TrackGeometry; points: Point[]; trackCount?: number; trackSpacing?: number; specification?: TrackSpecification; designSpeedKmh?: number; connectionAlignmentIndex?: number; endConnectionAlignmentIndex?: number; startTangent?: Point; endTangent?: Point; startConnectionTrackId?: string; endConnectionTrackId?: string }
   | { type: "track.delete"; trackId: string }
   | { type: "track.setKind"; trackId: string; kind: TrackKind }
+  | { type: "track.split"; trackId: string; distanceM: number }
   | { type: "turnout.create"; trackId: string; position: Point; typeId: string; side: TurnoutSide; divergingLengthM?: number }
   | { type: "track.connect"; trackId: string; otherTrackId: string; position: Point }
   | { type: "turnout.attach"; trackId: string; divergingTrackId: string; position: Point; typeId?: string }
-  | { type: "turnout.delete"; turnoutId: string }
+  | { type: "turnout.delete"; junctionId: string }
   | { type: "trackGroup.create"; trackIds: string[]; name?: string }
   | { type: "trackGroup.addTrack"; groupId: string; trackId: string }
   | { type: "trackGroup.removeTrack"; groupId: string; trackId: string }
   | { type: "trackGroup.dissolve"; groupId: string }
-  | { type: "station.createRange"; name: string; trackId: string; startPosition: Point; endPosition: Point; includeTrackGroup?: boolean; kind?: StationKind }
+  | { type: "station.createRange"; name: string; trackId: string; startPosition: Point; endPosition: Point; includeTrackGroup?: boolean; role?: StationRole }
   | { type: "station.createUnresolved"; name: string; position: Point; reason: string }
-  | { type: "station.setKind"; stationId: string; kind: StationKind }
   | { type: "station.rename"; stationId: string; name: string }
   | { type: "station.extend"; stationId: string; trackId: string; position: Point }
   | { type: "station.merge"; stationIds: string[] }
@@ -82,19 +100,10 @@ export type MapCommand =
   | { type: "fleet.formation.unplace"; formationId: string }
   | { type: "fleet.dispatch.reserve"; formationId: string; routeId: string; departureTimeMs: number; dwellSeconds?: number; requestedSpeedKph?: number }
   | { type: "fleet.dispatch.cancel"; reservationId: string }
+  | OperatingFormationCommand
+  | { type: "operation.setParts"; operationId: string; parts: import("./serviceModel").OperationPart[] | null }
+  | { type: "vehicleDuty.allocate"; serviceDate: string; dutyIds?: string[] }
   | ServiceDomainCommand
-  | { type: "line.addServicePattern"; payload: any }
-  | { type: "line.removeServicePattern"; payload: any }
-  | { type: "servicePattern.create"; payload: any }
-  | { type: "servicePattern.update"; payload: any }
-  | { type: "servicePattern.delete"; payload: any }
-  | { type: "servicePattern.addDirection"; payload: any }
-  | { type: "servicePattern.updateDirection"; payload: any }
-  | { type: "servicePattern.deleteDirection"; payload: any }
-  | { type: "operationRoute.create"; payload: any }
-  | { type: "operationRoute.delete"; payload: any }
-  | { type: "trainRun.create"; payload: any }
-  | { type: "trainRun.cancel"; payload: any }
   | { type: "simulation.tick"; elapsedSeconds: number }
   | { type: "simulation.setPaused"; paused: boolean }
   | { type: "simulation.setSpeed"; speedMultiplier: SimulationSpeed }
@@ -103,44 +112,41 @@ export type MapCommand =
 export interface CommandResult {
   state: MapState;
   message: string;
-}
-
-function formatTimeSec(s: number): string {
-  const sec = ((s % 86400) + 86400) % 86400;
-  const h = String(Math.floor(sec / 3600)).padStart(2, "0");
-  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
-  const second = String(sec % 60).padStart(2, "0");
-  return `${h}:${m}:${second}`;
-}
-
-function makeDefaultStopTimes(route: any) {
-  return (route.stops || []).map((st: any, idx: number) => {
-    const isFirst = idx === 0;
-    const isLast = idx === (route.stops.length - 1);
-    const baseSec = 28800 + idx * 180;
-    const arrSec = isFirst ? undefined : baseSec - 30;
-    const depSec = isLast ? undefined : baseSec;
-    return {
-      routeStopId: st.id,
-      arrivalTime: arrSec !== undefined ? formatTimeSec(arrSec) : undefined,
-      departureTime: depSec !== undefined ? formatTimeSec(depSec) : undefined,
-      dayOffset: 0,
-    };
-  });
+  allocationReport?: AllocationReport;
 }
 
 export function executeCommand(state: MapState, command: MapCommand): CommandResult {
+  if(command.type==="fleet.purchase")return purchaseVehicles(state,command,(current,product,name)=>executeCommand(current,product.kind==="template"?{type:"fleet.formation-template.acquire",templateId:product.referenceId,name}:{type:"fleet.vehicle.acquire",designId:product.referenceId}).state);
   const next = structuredClone(state);
-  if ((command.type === "station.extend" || command.type === "station.setKind" || command.type === "facility.setUse") && state.stationAreas.some((a) => a.stationId === command.stationId)) throw new Error("停車場の範囲・用途は構内領域から変更してください");
-  if (command.type.startsWith("stationComplex.") || command.type.startsWith("stationArea.")) return { state: next, message: executeStationAreaCommand(next, command as StationAreaCommand) };
+  if(command.type==="vehicleDuty.allocate"&&state.yard?.cuts.length)throw new Error("操車車両列を撤収してから本線へ充当してください");
+  if(command.type==="formation.setPolicy"||command.type==="formation.recompose"||command.type==="formation.fromRow")return {state:next,message:executeStockEditing(next,command)};
+  if(command.type==="shunting.order")return {state:next,message:executeYardCommand(next,{type:"yard.move",cutId:command.rowId,trackId:command.trackId,distanceM:command.distanceM,speedKph:command.speedKph,mode:command.mode})};
+  if(command.type.startsWith("fleet.formation.vehicle.")&&"formationId" in command){
+    if(getFormationOperationalStatus(next,command.formationId)==="unplaced")assertStockUnplaced(next,command.formationId);
+    if(next.fleet.formations.find(f=>f.id===command.formationId)?.compositionPolicy==="fixed")throw new Error("固定編成の方針を解除してから編集してください");
+    if(getFormationOperationalStatus(next,command.formationId)==="unplaced"&&"vehicleId" in command&&getVehicleLocation(next,command.vehicleId))throw new Error("車両は線路上で使用中です");
+  }
+  if(command.type==="fleet.formation.place"&&getFormationOperationalStatus(next,command.formationId)==="unplaced")assertStockUnplaced(next,command.formationId);
+  if (command.type === "operatingFormation.set" || command.type === "operatingFormation.release") return { state: next, message: executeOperatingFormationCommand(next, command) };
+  if (command.type === "operation.setParts") { setOperationParts(next, command.operationId, command.parts); return { state: next, message: "運行の区間参照を保存しました" }; }
+  if (command.type === "vehicleDuty.allocate") { const allocationReport = allocateDuties(next, command.serviceDate, command.dutyIds); return { state: next, allocationReport, message: `自動充当 ${allocationReport.assigned.length}運用、不足 ${allocationReport.unassigned.length}運用` + allocationReport.unassigned.map(r => `\n${next.vehicleDuties[r.dutyId].name}: ${r.reasons.join("、")}`).join("") }; }
+  if (command.type.startsWith("fleet.") && "formationId" in command && next.fleet.trains.some(t => (t.coreFormationId || t.coreVehicleId) && !t.retired && t.formations.some(f => (f.formationId ?? f.vehicleId) === command.formationId))) throw new Error("固定組成の構成編成は単独で配置・編集・充当できません。先に運転編成を解除してください");
   if (command.type.startsWith("facility.")) return { state: next, message: executeFacilityCommand(next, command as FacilityCommand) };
   if (command.type.startsWith("yard.")) return { state: next, message: executeYardCommand(next, command as YardCommand) };
   if (state.yard?.cuts.length && /^(train\.|track\.|turnout\.|vehicleDutyExecution\.|operationExecution\.|execution\.|trainRun\.|fleet\.dispatch\.)/.test(command.type)) throw new Error("操車中の線路編集・本線との同時運転は未対応");
   if (command.type.startsWith("fleet.") && "formationId" in command && typeof command.formationId === "string" && state.yard?.cuts.some((c) => c.id === command.formationId) && command.type !== "fleet.formation.rename") throw new Error("線路上の編成は操車画面から連結・解結する");
 
-  const areaTrackOwned = (id: string | undefined) => id && state.stationAreas.some((a) => a.ranges.some((r) => r.trackId === id));
-  if ((command.type === "track.connect" && (areaTrackOwned(command.trackId) || areaTrackOwned(command.otherTrackId))) || (command.type === "turnout.create" && areaTrackOwned(command.trackId)) || (command.type === "turnout.attach" && (areaTrackOwned(command.trackId) || areaTrackOwned(command.divergingTrackId))) || (command.type === "track.create" && (areaTrackOwned(command.startConnectionTrackId) || areaTrackOwned(command.endConnectionTrackId))) || (command.type === "turnout.delete" && state.turnouts.some((t)=>t.id===command.turnoutId && (areaTrackOwned(t.throughTrackId) || areaTrackOwned(t.divergingTrackId))))) throw new Error("構内領域を再編してから接続・分岐を編集してください");
+  const placeOwned = (id: string | undefined) => !!id && stationOwnsRanges(state, id);
+  if ((command.type === "track.connect" && (placeOwned(command.trackId) || placeOwned(command.otherTrackId))) || (command.type === "turnout.create" && placeOwned(command.trackId)) || (command.type === "turnout.attach" && (placeOwned(command.trackId) || placeOwned(command.divergingTrackId))) || (command.type === "track.create" && (placeOwned(command.startConnectionTrackId) || placeOwned(command.endConnectionTrackId))) || (command.type === "turnout.delete" && state.junctions.some((t)=>t.kind === "turnout" && t.id===command.junctionId && (placeOwned(t.throughTrackId) || placeOwned(t.divergingTrackId))))) throw new Error("停車場を再編してから接続・分岐を編集してください");
   if (state.yard?.facilityTrial && command.type.startsWith("station.") && command.type !== "station.rename" && (("stationId" in command && command.stationId === state.yard.facilityTrial.stationId) || ("stationIds" in command && command.stationIds.includes(state.yard.facilityTrial.stationId)))) throw new Error("試験車を撤収してから施設を編集してください");
+  if (STATION_PLACE_COMMANDS.has(command.type) || command.type.startsWith("stationComplex.")) return { state: next, message: executeStationPlaceCommand(next, command as StationPlaceCommand) };
+  if (command.type.startsWith("station.section.")) return { state: next, message: executeStationSectionEdit(next, command as StationSectionEditCommand) };
+  if (command.type === "route.update" && command.payload.stops && (state.operatingTrains.some((t) => t.operationId === command.payload.id && t.state !== "completed") || Object.values(state.operationExecutions).some(e => e.operationId === command.payload.id && e.status === "operating"))) throw new Error("運行中の経路の停車区間は変更できません");
+  if (command.type === "operation.update" && (command.payload.stops !== undefined || command.payload.routeId !== undefined || command.payload.directionName !== undefined) && Object.values(state.operationExecutions).some(e => e.operationId === command.payload.id && e.status === "operating")) throw new Error("運行中の停車予定・走行区間は変更できません");
+  const classificationOperationId = command.type === "operation.update" && (command.payload.lineAssignments !== undefined || command.payload.serviceSystemId !== undefined) ? command.payload.id
+    : command.type === "operation.assignClassification" || command.type === "operation.unassignClassification" ? command.payload.operationId : undefined;
+  if (classificationOperationId && Object.values(state.operationExecutions).some((e) => e.operationId === classificationOperationId && e.status === "operating")) throw new Error("運行中の所属系統は停止位置に影響するため変更できません");
+  if (command.type.startsWith("specialFacility.")) return { state: next, message: executeSpecialFacilityCommand(next, command as SpecialFacilityCommand) };
   switch (command.type) {
     case "track.create":
       return createTracks(next, command);
@@ -150,17 +156,10 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
       track.kind = command.kind;
       return { state: next, message: `${track.id}を${command.kind === "main" ? "本線" : "側線"}にしました` };
     }
-    case "station.setKind": {
-      const station = next.stations.find((item) => item.id === command.stationId);
-      if (!station) throw new Error("停車場が存在しません");
-      if (!STATION_KINDS.includes(command.kind)) throw new Error("停車場の種類が正しくありません");
-      if (station.unresolvedReason && command.kind !== "station") throw new Error("ホーム未確定の駅は他の停車場種類へ変更できません");
-      if (command.kind === "station") delete station.facilityUse;
-      station.kind = command.kind;
-      return { state: next, message: `停車場「${station.name}」の種類を変更しました` };
-    }
     case "turnout.create":
       return createTurnout(next, command);
+    case "track.split":
+      return { state: next, message: splitTrack(next, command.trackId, command.distanceM) };
     case "track.connect":
       return connectTrackEnds(next, command);
     case "turnout.attach":
@@ -168,12 +167,12 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
     case "turnout.delete":
       return deleteTurnout(next, command);
     case "track.delete": {
-      if (next.stationAreas.some((a) => a.ranges.some((r) => r.trackId === command.trackId))) throw new Error("構内領域の区分を解除してから線路を撤去してください");
+      if (stationOwnsRanges(next, command.trackId)) throw new Error("停車場の区分を解除してから線路を撤去してください");
       const track = next.tracks.find((t) => t.id === command.trackId);
       if (!track) throw new Error("線路が存在しません");
       const placed = next.vehiclePlacements.find((p) => p.trackId === command.trackId);
       if (placed) {
-        const formation = next.fleet.formations.find((f) => f.id === placed.formationId);
+        const formation = getRuntimeFormation(next.fleet, placed.formationId);
         throw new Error(`配置されている編成（${formation?.name ?? placed.formationId}）があるため線路${command.trackId}を撤去できません`);
       }
       assertTrackCanBeDeletedOrShortened(next, command.trackId);
@@ -192,8 +191,8 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
         if (track.endConnection?.trackId === command.trackId || (track.endConnection?.junctionId && !next.junctions.some((item) => item.id === track.endConnection?.junctionId))) delete track.endConnection;
       }
       next.stations = next.stations.flatMap((station) => {
-        const stopPoints = station.stopPoints.filter((stopPoint) => stopPoint.trackId !== command.trackId);
-        return stopPoints.length > 0 || station.unresolvedReason ? [{ ...station, stopPoints }] : [];
+        const sections = station.sections.filter((section) => section.trackId !== command.trackId);
+        return sections.length > 0 || station.unresolvedReason ? [{ ...station, sections }] : [];
       });
       removeInvalidRoutesAndTrains(next);
       return { state: next, message: "線路を撤去しました" };
@@ -232,7 +231,7 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
     case "station.createUnresolved": {
       const name = normalizeStationName(command.name), reason = command.reason.trim();
       if (!Number.isFinite(command.position.x) || !Number.isFinite(command.position.y) || !reason || reason.length > 1000) throw new Error("未確定駅の位置または理由が不正です");
-      next.stations.push({ id: `station-${next.nextStationId++}`, name, kind: "station", position: { ...command.position }, stopPoints: [], unresolvedReason: reason });
+      next.stations.push({ id: `station-${next.nextStationId++}`, name, role: "platform", position: { ...command.position }, sections: [], basis: "source", unresolvedReason: reason });
       return { state: next, message: `駅「${name}」をホーム未確定として保持しました` };
     }
     case "station.createRange": {
@@ -248,27 +247,24 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
       const group = command.includeTrackGroup ? groupTrackIds(next, track.id) : [track.id];
       const number = next.nextStationId++;
       const stationId = `station-${number}`;
-      const stationKind: StationKind = command.kind ?? "station";
-      if (!STATION_KINDS.includes(stationKind)) throw new Error("停車場の種類が正しくありません");
-      const stopPoints = group.map((trackId, idx) => {
+      const stationRole: StationRole = command.role ?? "platform";
+      if (!STATION_ROLES.includes(stationRole)) throw new Error("停車場の役割が正しくありません");
+      const sections = group.map((trackId, idx) => {
         const targetPath = sampleTrack(requireTrack(next, trackId));
         const targetStart = locateOnPath(targetPath, first.point);
         const targetEnd = locateOnPath(targetPath, second.point);
         const targetStartDistanceM = Math.min(targetStart.distanceM, targetEnd.distanceM);
         const targetEndDistanceM = Math.max(targetStart.distanceM, targetEnd.distanceM);
         if (targetEndDistanceM - targetStartDistanceM < 1) throw new Error(`${trackId}へ駅範囲を設定できません`);
-        return {
-          id: `${stationId}-sp-${idx + 1}`,
-          trackId,
-          startDistanceM: targetStartDistanceM,
-          endDistanceM: targetEndDistanceM,
-          startPosition: pointAtPathDistance(targetPath, targetStartDistanceM),
-          endPosition: pointAtPathDistance(targetPath, targetEndDistanceM),
-          direction: "both" as const,
-        };
+        return { id: `${stationId}-s-${idx + 1}`, trackId, startM: targetStartDistanceM, endM: targetEndDistanceM };
       });
-      next.stations.push({ id: stationId, name, kind: stationKind, position: midpoint, stopPoints });
-      return { state: next, message: `駅「${name}」を${stopPoints.length}本の線路へ設置しました` };
+      // 構内として区分された他の停車場と重なる区間は持てない。
+      for (const section of sections) {
+        const owner = next.stations.find((station) => station.complexId && station.sections.some((other) => other.trackId === section.trackId && Math.min(other.endM, section.endM) - Math.max(other.startM, section.startM) > 0.001));
+        if (owner) throw new Error(`「${owner.name}」の停車区間と重なります`);
+      }
+      next.stations.push({ id: stationId, name, role: stationRole, position: midpoint, sections, basis: "layout" });
+      return { state: next, message: `停車場「${name}」を${sections.length}本の線路へ設置しました` };
     }
     case "station.rename": {
       const station = next.stations.find((item) => item.id === command.stationId);
@@ -279,84 +275,53 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
     case "station.extend": {
       const station = next.stations.find((item) => item.id === command.stationId);
       if (!station) throw new Error("駅が存在しません");
-      const stopPoint = station.stopPoints.find((item) => item.trackId === command.trackId);
-      if (!stopPoint) throw new Error(station.stopPoints.some((sp) => sp.trackId === command.trackId) ? "配置位置が駅の停車範囲外です" : "選択した駅はこの線路に停車地点を持ちません");
+      if (station.sections.some((s) => s.stopRules?.length)) throw new Error("停止位置ルールを解除してから停車場を延長してください");
+      if (!station.sections.some((item) => item.trackId === command.trackId)) throw new Error("選択した駅はこの線路に停車区間を持ちません");
       const groupIds = new Set(groupTrackIds(next, command.trackId));
       for (const trackId of groupIds) {
-        const candidates = station.stopPoints.filter((item) => item.trackId === trackId);
+        const candidates = station.sections.filter((item) => item.trackId === trackId);
         if (!candidates.length) continue;
         const distance = locateOnPath(sampleTrack(requireTrack(next, trackId)), command.position).distanceM;
-        const gap = (p: typeof candidates[number]) => Math.max(p.startDistanceM - distance, distance - p.endDistanceM, 0);
+        const gap = (section: typeof candidates[number]) => Math.max(section.startM - distance, distance - section.endM, 0);
         const target = candidates.reduce((a, b) => gap(a) <= gap(b) ? a : b);
-        const path = sampleTrack(requireTrack(next, target.trackId));
-        const located = locateOnPath(path, command.position);
-        const lower = Math.min(target.startDistanceM, located.distanceM), upper = Math.max(target.endDistanceM, located.distanceM);
-        if (candidates.some((p) => p !== target && Math.min(upper, p.endDistanceM) > Math.max(lower, p.startDistanceM))) throw new Error("別の停車可能区間をまたいで延長できません");
-        if (station.kind !== "station") assertStablingClearOfJunctions(next, requireTrack(next, trackId), lower, upper);
-        target.startDistanceM = Math.min(target.startDistanceM, located.distanceM);
-        target.endDistanceM = Math.max(target.endDistanceM, located.distanceM);
-        target.startPosition = pointAtPathDistance(path, target.startDistanceM);
-        target.endPosition = pointAtPathDistance(path, target.endDistanceM);
+        const located = locateOnPath(sampleTrack(requireTrack(next, target.trackId)), command.position);
+        const lower = Math.min(target.startM, located.distanceM), upper = Math.max(target.endM, located.distanceM);
+        if (candidates.some((section) => section !== target && Math.min(upper, section.endM) > Math.max(lower, section.startM))) throw new Error("別の停車区間をまたいで延長できません");
+        target.startM = lower;
+        target.endM = upper;
       }
-      const centers = station.stopPoints.map((item) => pointAtPathDistance(sampleTrack(requireTrack(next, item.trackId)), (item.startDistanceM + item.endDistanceM) / 2));
-      station.position = { x: centers.reduce((sum, point) => sum + point.x, 0) / centers.length, y: centers.reduce((sum, point) => sum + point.y, 0) / centers.length };
-      return { state: next, message: `駅「${station.name}」を延長しました` };
+      station.sections = assignSectionIds(station, mergeRanges(station.sections));
+      station.position = placeCenterPosition(next, station.sections);
+      return { state: next, message: `停車場「${station.name}」を延長しました` };
     }
     case "station.merge": {
-      if (next.stationAreas.some((a) => a.stationId && command.stationIds.includes(a.stationId))) throw new Error("領域を再編してから停車場を統合してください");
       const stationIds = [...new Set(command.stationIds)];
-      if (stationIds.length < 2) throw new Error("統合する駅を2駅以上選択してください");
+      if (stationIds.length < 2) throw new Error("統合する停車場を2つ以上選択してください");
       const stations = stationIds.map((id) => {
         const station = next.stations.find((item) => item.id === id);
         if (!station) throw new Error("統合対象の駅が存在しません");
         return station;
       });
       const target = stations[0];
-      for (const source of stations.slice(1)) {
-        for (const incoming of source.stopPoints) {
-          const existing = target.stopPoints.find((item) => item.trackId === incoming.trackId && item.startDistanceM <= incoming.endDistanceM && incoming.startDistanceM <= item.endDistanceM);
-          if (!existing) {
-            target.stopPoints.push(structuredClone(incoming));
-            continue;
-          }
-          const path = sampleTrack(requireTrack(next, existing.trackId));
-          existing.startDistanceM = Math.min(existing.startDistanceM, incoming.startDistanceM);
-          existing.endDistanceM = Math.max(existing.endDistanceM, incoming.endDistanceM);
-          existing.startPosition = pointAtPathDistance(path, existing.startDistanceM);
-          existing.endPosition = pointAtPathDistance(path, existing.endDistanceM);
-          // 追加範囲が複数区間を橋渡しした場合も、重なった区間だけ統合する。
-          let joined = true;
-          while (joined) {
-            joined = false;
-            for (const candidate of [...target.stopPoints]) {
-              if (candidate === existing || candidate.trackId !== existing.trackId || candidate.startDistanceM > existing.endDistanceM || candidate.endDistanceM < existing.startDistanceM) continue;
-              existing.startDistanceM = Math.min(existing.startDistanceM, candidate.startDistanceM);
-              existing.endDistanceM = Math.max(existing.endDistanceM, candidate.endDistanceM);
-              target.stopPoints = target.stopPoints.filter((p) => p !== candidate);
-              joined = true;
-            }
-          }
-          existing.startPosition = pointAtPathDistance(path, existing.startDistanceM);
-          existing.endPosition = pointAtPathDistance(path, existing.endDistanceM);
-        }
-      }
-      const centers = target.stopPoints.map((stopPoint) => pointAtPathDistance(sampleTrack(requireTrack(next, stopPoint.trackId)), (stopPoint.startDistanceM + stopPoint.endDistanceM) / 2));
-      if (centers.length) {
-        delete target.unresolvedReason;
-        target.position = { x: centers.reduce((sum, point) => sum + point.x, 0) / centers.length, y: centers.reduce((sum, point) => sum + point.y, 0) / centers.length };
-      }
+      for (const station of stations) assertStationCanBeDeleted(next, station.id);
+      if (stations.some((s) => s.sections.some((section) => section.stopRules?.length))) throw new Error("停止位置ルールを解除してから停車場を統合してください");
+      const centers = mergeRanges(stations.flatMap((station) => station.sections));
+      if (centers.length) delete target.unresolvedReason;
+      // 役割も統合する。役割が混ざると運転上の区分が決まらないため拒否する。
+      if (stations.some((station) => station.role !== target.role)) throw new Error("役割が同じ停車場どうしで統合してください");
+      target.sections = assignSectionIds(target, centers);
+      target.position = placeCenterPosition(next, target.sections);
       const removedIds = new Set(stationIds.slice(1));
       next.stations = next.stations.filter((station) => !removedIds.has(station.id));
       removeInvalidRoutesAndTrains(next);
-      return { state: next, message: `${stationIds.length}駅を「${target.name}」へ統合しました` };
+      return { state: next, message: `${stationIds.length}箇所を「${target.name}」へ統合しました` };
     }
     case "station.delete": {
-      if (next.stationAreas.some((a) => a.stationId === command.stationId)) throw new Error("構内領域の関連付けを解除してから停車場を撤去してください");
       const station = next.stations.find((item) => item.id === command.stationId);
       if (!station) throw new Error("駅が存在しません");
       const placed = next.vehiclePlacements.find((p) => p.stationId === command.stationId);
       if (placed) {
-        const formation = next.fleet.formations.find((f) => f.id === placed.formationId);
+        const formation = getRuntimeFormation(next.fleet, placed.formationId);
         throw new Error(`配置されている編成（${formation?.name ?? placed.formationId}）があるため駅「${station.name}」を撤去できません`);
       }
       assertStationCanBeDeleted(next, command.stationId);
@@ -401,30 +366,28 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
       if ("stationIds" in command) {
         // Legacy route creation
         const route = createOperationRoute(next, command.name, command.stationIds);
-        next.nextRouteId += 1;
-        next.routes[route.id] = route;
-        if (next.operationRoutes) next.operationRoutes[route.id] = route;
+        next.nextOperationId += 1;
+        next.operations[route.id] = { ...route, calendar: { weekdays: [0,1,2,3,4,5,6] } };
         return { state: next, message: `経路「${route.name}」を作成しました` };
       }
       const { route } = createRoute(next, command.payload);
-      if (next.operationRoutes) next.operationRoutes[route.id] = route;
       return { state: next, message: `経路「${route.name}」を作成しました` };
     }
     case "route.update": {
+      if (command.payload.stops) assertOperationCanChange(next, command.payload.id);
       const { route, reviewRequiredOperationIds } = updateRoute(next, command.payload);
-      if (next.operationRoutes) next.operationRoutes[route.id] = route;
+      validateOperationParts(next);
       const reviewMsg = reviewRequiredOperationIds.length > 0 ? ` (${reviewRequiredOperationIds.length}件の運行が要確認)` : "";
       return { state: next, message: `経路「${route.name}」を更新しました${reviewMsg}` };
     }
     case "route.delete": {
-      const routeName = next.routes[command.payload.id]?.name || command.payload.id;
+      const routeName = next.operations[command.payload.id]?.name || command.payload.id;
+      assertOperationCanChange(next, command.payload.id, true);
       deleteRoute(next, command.payload.id);
-      if (next.operationRoutes) delete next.operationRoutes[command.payload.id];
       return { state: next, message: `経路「${routeName}」を削除しました` };
     }
     case "route.duplicateReverse": {
       const { route } = duplicateReverseRoute(next, command.payload);
-      if (next.operationRoutes) next.operationRoutes[route.id] = route;
       return { state: next, message: `復路経路「${route.name}」を生成しました` };
     }
 
@@ -434,7 +397,9 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
       return { state: next, message: `運行「${operation.name}」を作成しました` };
     }
     case "operation.update": {
+      if (command.payload.stops || command.payload.stopTimes || command.payload.routeId) assertOperationCanChange(next, command.payload.id);
       const { operation } = updateOperation(next, command.payload);
+      validateOperationParts(next);
       return { state: next, message: `運行「${operation.name}」を更新しました` };
     }
     case "operation.assignClassification": {
@@ -447,6 +412,7 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
     }
     case "operation.delete": {
       const opName = next.operations[command.payload.id]?.name || command.payload.id;
+      assertOperationCanChange(next, command.payload.id, true);
       deleteOperation(next, command.payload.id);
       return { state: next, message: `運行「${opName}」を削除しました` };
     }
@@ -503,7 +469,6 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
     // --- Execution Commands ---
     case "execution.reserve": {
       const { execution, operatingTrain } = reserveOperationExecution(next, command.payload);
-      if (next.trainRuns) next.trainRuns[execution.id] = execution;
       const msg = operatingTrain
         ? `列車「${operatingTrain.name}」を即時発車しました`
         : `運行実行「${execution.id}」の発車予約を作成しました`;
@@ -511,7 +476,6 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
     }
     case "execution.cancel": {
       const exec = cancelOperationExecution(next, command.payload.executionId);
-      if (next.trainRuns) next.trainRuns[command.payload.executionId] = exec;
       return { state: next, message: `運行実行「${exec.id}」をキャンセルしました` };
     }
     case "execution.dispatch": {
@@ -519,7 +483,6 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
         ...command.payload,
         scheduledDepartureTimeMs: next.clock.currentTimeMs,
       });
-      if (next.trainRuns) next.trainRuns[execution.id] = execution;
       const msg = operatingTrain
         ? `列車「${operatingTrain.name}」を発車しました`
         : `運行実行「${execution.id}」を発車しました`;
@@ -528,99 +491,35 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
 
     // --- Legacy / compatibility wrappers ---
     case "train.dispatch": {
-      const formation = next.fleet.formations.find((f) => f.id === command.formationId);
+      const formation = getRuntimeFormation(next.fleet, command.formationId);
       if (!formation) throw new Error("指定された編成が存在しません (ERR_FORMATION_NOT_FOUND)");
       if (formation.vehicles.length === 0) throw new Error("空の編成は発車できません (編成に車両が含まれていません)");
       const placement = next.vehiclePlacements.find((p) => p.formationId === command.formationId);
       if (!placement) throw new Error("編成が駅に配置されていません");
 
-      let op = Object.values(next.operations).find((o) => o.routeId === command.routeId);
-      if (!op) {
-        const route = next.routes[command.routeId] || next.operationRoutes?.[command.routeId];
-        if (route) {
-          const { operation } = createOperation(next, {
-            id: `op-auto-${command.routeId}`,
-            name: `運行 ${route.name}`,
-            routeId: route.id,
-            calendar: { weekdays: [0, 1, 2, 3, 4, 5, 6] },
-            stopTimes: makeDefaultStopTimes(route),
-          });
-          op = operation;
-        }
-      }
+      const op = next.operations[command.routeId];
       if (!op) throw new Error("指定された運行経路が存在しません");
-      const { execution } = reserveOperationExecution(next, {
+      reserveOperationExecution(next, {
         operationId: op.id,
         formationId: command.formationId,
         scheduledDepartureTimeMs: next.clock.currentTimeMs,
         requestedSpeedKph: command.speedKph ?? 80,
         dwellSeconds: command.dwellSeconds,
       });
-      if (next.trainRuns) next.trainRuns[execution.id] = execution;
       return {
         state: next,
         message: `列車「${command.name || formation?.name || command.formationId}」を発車しました`,
       };
     }
-    case "trainRun.create": {
-      let op = Object.values(next.operations).find((o) => o.routeId === command.payload.routeId);
-      if (!op) {
-        const route = next.routes[command.payload.routeId] || next.operationRoutes?.[command.payload.routeId];
-        if (route) {
-          const { operation } = createOperation(next, {
-            id: `op-auto-${command.payload.routeId}`,
-            name: `運行 ${route.name}`,
-            routeId: route.id,
-            calendar: { weekdays: [0, 1, 2, 3, 4, 5, 6] },
-            stopTimes: makeDefaultStopTimes(route),
-          });
-          op = operation;
-        }
-      }
-      const { execution, operatingTrain } = reserveOperationExecution(next, {
-        id: command.payload.id,
-        operationId: op?.id || `op-auto-${command.payload.routeId}`,
-        formationId: command.payload.formationId,
-        scheduledDepartureTimeMs: command.payload.scheduledDepartureTimeMs,
-        requestedSpeedKph: command.payload.requestedSpeedKph,
-      });
-      if (command.payload.servicePatternId) {
-        (execution as any).servicePatternId = command.payload.servicePatternId;
-      }
-      if (next.trainRuns) next.trainRuns[execution.id] = execution;
-      const msg = operatingTrain
-        ? `列車「${operatingTrain.name}」を即時発車しました`
-        : `列車運行「${execution.id}」の発車予約を作成しました`;
-      return { state: next, message: msg };
-    }
-    case "trainRun.cancel": {
-      const exec = cancelOperationExecution(next, command.payload.runId);
-      if (next.trainRuns) next.trainRuns[command.payload.runId] = exec;
-      return { state: next, message: `列車運行「${exec.id}」をキャンセルしました` };
-    }
     case "fleet.dispatch.reserve": {
-      let op = Object.values(next.operations).find((o) => o.routeId === command.routeId);
-      if (!op) {
-        const route = next.routes[command.routeId] || next.operationRoutes?.[command.routeId];
-        if (route) {
-          const { operation } = createOperation(next, {
-            id: `op-auto-${command.routeId}`,
-            name: `運行 ${route.name}`,
-            routeId: route.id,
-            calendar: { weekdays: [0, 1, 2, 3, 4, 5, 6] },
-            stopTimes: makeDefaultStopTimes(route),
-          });
-          op = operation;
-        }
-      }
+      const op = next.operations[command.routeId];
       const { execution, operatingTrain } = reserveOperationExecution(next, {
-        operationId: op?.id || `op-auto-${command.routeId}`,
+        operationId: op?.id || command.routeId,
         formationId: command.formationId,
         scheduledDepartureTimeMs: command.departureTimeMs,
         requestedSpeedKph: command.requestedSpeedKph,
         dwellSeconds: command.dwellSeconds,
       });
-      if (next.trainRuns) next.trainRuns[execution.id] = execution;
       const msg = operatingTrain
         ? `列車「${operatingTrain.name}」を即時発車しました`
         : `発車予約を作成しました (予約ID: ${execution.id})`;
@@ -628,105 +527,7 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
     }
     case "fleet.dispatch.cancel": {
       const exec = cancelOperationExecution(next, command.reservationId);
-      if (next.trainRuns) next.trainRuns[command.reservationId] = exec;
       return { state: next, message: `予約「${exec.id}」をキャンセルしました` };
-    }
-    case "operationRoute.create": {
-      const route = buildOperationRoute(next, command.payload);
-      next.routes[route.id] = route;
-      if (next.operationRoutes) next.operationRoutes[route.id] = route;
-      return { state: next, message: `経路「${route.name}」を作成しました` };
-    }
-    case "operationRoute.delete": {
-      deleteRoute(next, command.payload.id);
-      if (next.operationRoutes) delete next.operationRoutes[command.payload.id];
-      return { state: next, message: `経路を削除しました` };
-    }
-    case "servicePattern.create": {
-      const p = command.payload;
-      if (!next.servicePatterns) next.servicePatterns = {};
-      const id = p.id || `sp-${next.nextServicePatternId || 1}`;
-      next.servicePatterns[id] = {
-        id,
-        name: p.name,
-        type: p.type || "local",
-        lineIds: p.lineIds || [],
-        directions: [],
-      };
-      return { state: next, message: `運行系統「${p.name}」を作成しました` };
-    }
-    case "servicePattern.update": {
-      const p = command.payload;
-      if (next.servicePatterns?.[p.id]) {
-        Object.assign(next.servicePatterns[p.id], p);
-      }
-      return { state: next, message: "運行系統を更新しました" };
-    }
-    case "servicePattern.delete": {
-      assertServicePatternCanBeDeleted(next, command.payload.id);
-      if (next.servicePatterns) delete next.servicePatterns[command.payload.id];
-      return { state: next, message: "運行系統を削除しました" };
-    }
-    case "servicePattern.addDirection": {
-      const { servicePatternId, directionId, directionName, stopPatternStops } = command.payload;
-      const sp = next.servicePatterns?.[servicePatternId];
-      const dirId = directionId || `dir-${directionName}`;
-      const spatId = `spat-${dirId}`;
-      if (sp) {
-        sp.directions.push({
-          id: dirId,
-          name: directionName,
-          stopPatternId: spatId,
-          routeIds: [],
-        });
-      }
-      if (!next.stopPatterns) next.stopPatterns = {};
-      next.stopPatterns[spatId] = {
-        id: spatId,
-        servicePatternId,
-        directionId: dirId,
-        stops: (stopPatternStops || []).map((s: any) => ({
-          stationId: s.stationId,
-          commercialType: s.commercialType || "stop",
-          defaultDwellSeconds: s.defaultDwellSeconds ?? s.dwellSeconds ?? 30,
-        })),
-      };
-      return { state: next, message: "運行方向を追加しました" };
-    }
-    case "servicePattern.updateDirection": {
-      const { servicePatternId, directionId, directionName, stopPatternStops } = command.payload;
-      const sp = next.servicePatterns?.[servicePatternId];
-      if (sp) {
-        const dir = sp.directions.find((d: any) => d.id === directionId);
-        if (dir) {
-          if (directionName) dir.name = directionName;
-          const spat = next.stopPatterns?.[dir.stopPatternId];
-          if (spat && stopPatternStops) {
-            spat.stops = (stopPatternStops || []).map((s: any) => ({
-              stationId: s.stationId,
-              commercialType: s.commercialType || "stop",
-              defaultDwellSeconds: s.defaultDwellSeconds ?? s.dwellSeconds ?? 30,
-            }));
-          }
-        }
-      }
-      return { state: next, message: "運行方向を更新しました" };
-    }
-    case "servicePattern.deleteDirection": {
-      const { servicePatternId, directionId } = command.payload;
-      const sp = next.servicePatterns?.[servicePatternId];
-      if (sp) {
-        const dir = sp.directions.find((d: any) => d.id === directionId);
-        if (dir) {
-          if (next.stopPatterns) delete next.stopPatterns[dir.stopPatternId];
-        }
-        sp.directions = sp.directions.filter((d: any) => d.id !== directionId);
-      }
-      return { state: next, message: "運行方向を削除しました" };
-    }
-    case "line.addServicePattern":
-    case "line.removeServicePattern": {
-      return { state: next, message: "処理を完了しました" };
     }
     case "fleet.vehicle.acquire": {
       const design = vehicleCatalog.getVehicleDesign(command.designId);
@@ -783,6 +584,7 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
         name,
         vehicles: [],
         warnings: [],
+        compositionPolicy: template.compositionPolicy,
       };
       next.fleet.formations.push(newFormation);
       for (const item of template.vehicles) {
@@ -824,6 +626,20 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
       }
       assertAllAdjacentConnections(next.fleet, newFormation);
       newFormation.warnings = formationWarnings(next.fleet, newFormation);
+      if(template.operatingComposition){
+        const composition=template.operatingComposition,allVehicles=newFormation.vehicles;
+        let offset=0;
+        const members=composition.parts.map((part,index)=>{
+          const component=index===0?newFormation:{id:`formation-${next.nextFormationId++}`,name:"",vehicles:[],warnings:[]} as Formation;
+          component.name=`${name} ${part.name}`;
+          component.compositionPolicy=template.compositionPolicy;
+          component.vehicles=allVehicles.slice(offset,offset+part.carCount);offset+=part.carCount;
+          component.warnings=formationWarnings(next.fleet,component);
+          if(index)next.fleet.formations.push(component);
+          return {formationId:component.id,orientation:"forward" as const};
+        });
+        executeOperatingFormationCommand(next,{type:"operatingFormation.set",id:`operating-${formationId}`,name,coreFormationId:members[composition.corePartIndex].formationId,members,couplingPolicy:composition.couplingPolicy});
+      }
       return { state: next, message: `完成編成「${name}」を取得しました` };
     }
     case "fleet.formation.create": {
@@ -918,21 +734,23 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
       return { state: next, message: `車両の向きを反転しました` };
     }
     case "fleet.formation.place": {
-      const formation = next.fleet.formations.find((item) => item.id === command.formationId);
+      requireAssignableFormation(next.fleet,command.formationId);
+      const formation = getRuntimeFormation(next.fleet, command.formationId);
       if (!formation) throw new Error("編成が存在しません");
       if (formation.vehicles.length === 0) throw new Error("空の編成は配置できません");
       const status = getFormationOperationalStatus(next, formation.id);
       if (status !== "unplaced" && status !== "awaiting-placement") throw new Error("配置済み・予約中・運行中の編成は配置できません");
       const station = next.stations.find((item) => item.id === command.stationId);
       if (!station) throw new Error("駅が存在しません");
-      if (station.facilityUse === "unknown" || station.facilityUse === "headshunt") throw new Error("用途未確認・引上げ線には留置配置できません");
+      if (!STABLING_ROLES.includes(station.role)) throw new Error("用途未確認・引上げ線・信号場には留置配置できません");
       const track = next.tracks.find((item) => item.id === command.trackId);
       if (!track) throw new Error("線路が存在しません");
-      const stopPoint = station.stopPoints.find((sp) => sp.trackId === command.trackId && command.distanceM >= sp.startDistanceM - 0.001 && command.distanceM <= sp.endDistanceM + 0.001);
-      if (!stopPoint) throw new Error(station.stopPoints.some((sp) => sp.trackId === command.trackId) ? "配置位置が駅の停車範囲外です" : "選択した駅はこの線路に停車地点を持ちません");
-      if (command.distanceM < stopPoint.startDistanceM - 0.001 || command.distanceM > stopPoint.endDistanceM + 0.001) {
-        throw new Error("配置位置が駅の停車範囲外です");
-      }
+      // まず停車区間（宣言した範囲）で可否を見る。止められない理由は後続の
+      // 分岐支障・必要間隔の検査が具体的に答える。順序を逆にすると
+      // 「範囲外です」だけが返り、なぜ置けないのかが分からなくなる。
+      const sectionsOnTrack = station.sections.filter((section) => section.trackId === command.trackId);
+      const stopPoint = sectionsOnTrack.find((section) => command.distanceM >= section.startM - 0.001 && command.distanceM <= section.endM + 0.001);
+      if (!stopPoint) throw new Error(sectionsOnTrack.length ? "配置位置が駅の停車範囲外です" : "選択した駅はこの線路に停車区間を持ちません");
       const { lengthM: formationLengthM } = getFormationLengthM(next.fleet, formation);
       const occupiedStartDistanceM = command.distanceM - formationLengthM / 2;
       const occupiedEndDistanceM = command.distanceM + formationLengthM / 2;
@@ -940,10 +758,10 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
       if (occupiedStartDistanceM < -0.001 || occupiedEndDistanceM > trackLengthM + 0.001) {
         throw new Error("配置占有範囲が線路の長さ外へはみ出しています");
       }
-      if (occupiedStartDistanceM < stopPoint.startDistanceM - 0.001 || occupiedEndDistanceM > stopPoint.endDistanceM + 0.001) {
+      if (occupiedStartDistanceM < stopPoint.startM - 0.001 || occupiedEndDistanceM > stopPoint.endM + 0.001) {
         throw new Error("編成全体が駅の停車範囲に収まりません");
       }
-      assertAreaAllowsStabling(next, track.id, occupiedStartDistanceM, occupiedEndDistanceM);
+      assertPlaceAllowsStabling(next, track.id, occupiedStartDistanceM, occupiedEndDistanceM);
       assertStablingClearOfJunctions(next, track, occupiedStartDistanceM, occupiedEndDistanceM);
       for (const placement of next.vehiclePlacements) {
         if (placement.trackId === command.trackId) {
@@ -956,7 +774,7 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
       if (command.orientation) {
         orientation = command.orientation;
       } else {
-        const stationCenterDistanceM = (stopPoint.startDistanceM + stopPoint.endDistanceM) / 2;
+        const stationCenterDistanceM = (stopPoint.startM + stopPoint.endM) / 2;
         orientation = command.distanceM >= stationCenterDistanceM ? "forward" : "reversed";
       }
       const placementId = `placement-${formation.id}`;
@@ -985,13 +803,14 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
     }
     case "simulation.tick": {
       if (!Number.isFinite(command.elapsedSeconds) || command.elapsedSeconds < 0) throw new Error("経過時間は0以上の有限値で指定してください");
+      tickOperationExecutions(next, 0);
       const totalTargetTimeMs = Math.round(next.clock.currentTimeMs + command.elapsedSeconds * 1000);
       if (!Number.isSafeInteger(totalTargetTimeMs) || Math.abs(totalTargetTimeMs) > 8_640_000_000_000_000) throw new Error("ゲーム内時刻が表現可能な範囲を超えています");
 
       while (next.clock.currentTimeMs < totalTargetTimeMs) {
         const currentTimeMs = next.clock.currentTimeMs;
-        const candidateRuns = Object.values(next.trainRuns || {}).filter(
-          (r) => r.status === "reserved" && r.scheduledDepartureTimeMs > currentTimeMs && r.scheduledDepartureTimeMs <= totalTargetTimeMs
+        const candidateRuns = Object.values(next.operationExecutions).filter(
+          (r) => (r.status === "reserved" || r.status === "planned") && r.scheduledDepartureTimeMs > currentTimeMs && r.scheduledDepartureTimeMs <= totalTargetTimeMs
         );
 
         let nextStepTargetMs = Math.min(totalTargetTimeMs, currentTimeMs + 60 * 1000);
@@ -1026,17 +845,20 @@ export function executeCommand(state: MapState, command: MapCommand): CommandRes
 }
 
 function removeInvalidRoutesAndTrains(state: MapState): void {
-  const stationIds = new Set(state.stations.map((station) => station.id));
-  for (const [routeId, route] of Object.entries(state.operationRoutes || {})) {
-    if (
-      !route.stationIds.every((id: string) => stationIds.has(id)) ||
-      !(route.legs || []).every((leg: any) => (leg.tracks || []).every((tr: any) => state.tracks.some((track) => track.id === tr.trackId)))
-    ) {
-      delete state.operationRoutes[routeId];
+  // 地図参照を失った運行は下書きへ戻す。運用・実行からの運行参照を保持する。
+  const trackIds = new Set(state.tracks.map((track) => track.id));
+  for (const [routeId, route] of Object.entries(state.operations)) {
+    const sectionIds = new Set(state.stations.flatMap((s) => s.sections.map((section) => section.id)));
+    const stopsIntact = route.stops.every((stop) => sectionIds.has(stop.sectionId));
+    const legsIntact = (route.legs ?? []).every((leg) => (leg.tracks ?? []).every((traversal) => trackIds.has(traversal.trackId)));
+    if (stopsIntact && legsIntact) continue;
+    Object.assign(route, { stops: [], legs: [], status: "invalid", requiresReview: true, lengthM: 0, totalDistanceM: 0 });
+    for (const exec of Object.values(state.operationExecutions)) if (exec.operationId === routeId && ["reserved", "planned", "operating"].includes(exec.status)) {
+      exec.status = "failed"; exec.failureReason = "停車区間または線路が失われました"; exec.updatedAtGameTimeMs = state.clock.currentTimeMs;
     }
   }
-  const routeIds = new Set(Object.keys(state.operationRoutes || {}));
-  state.operatingTrains = state.operatingTrains.filter((train) => routeIds.has(train.routeId));
+  const routeIds = new Set(Object.keys(state.operations));
+  state.operatingTrains = state.operatingTrains.filter((train) => routeIds.has(train.operationId) && state.operations[train.operationId].status !== "invalid");
 }
 
 function createTracks(next: MapState, command: Extract<MapCommand, { type: "track.create" }>): CommandResult {
@@ -1152,150 +974,6 @@ function createTracks(next: MapState, command: Extract<MapCommand, { type: "trac
   return { state: next, message: `${trackCount}本の独立した${command.geometry === "curve" ? "曲線" : "直線"}線路を敷設しました` };
 }
 
-export function pairByCenter(ownIds: string[], otherIds: string[]): { ownId: string; otherId: string }[] {
-  return pairByAlignment(ownIds, otherIds, centeredConnectionCandidateIndex(ownIds.length, otherIds.length));
-}
-
-export function connectionCandidateCount(ownCount: number, otherCount: number): number {
-  return ownCount + otherCount - 1;
-}
-
-export function centeredConnectionCandidateIndex(ownCount: number, otherCount: number): number {
-  return Math.floor((connectionCandidateCount(ownCount, otherCount) - 1) / 2);
-}
-
-export function connectionCandidateIndexFromSelectedTrack(ownCount: number, otherIds: string[], selectedTrackId: string): number {
-  const selectedIndex = otherIds.indexOf(selectedTrackId);
-  if (selectedIndex < 0) return centeredConnectionCandidateIndex(ownCount, otherIds.length);
-  const center = (otherIds.length - 1) / 2;
-  if (selectedIndex < center) return selectedIndex + ownCount - 1;
-  if (selectedIndex > center) return selectedIndex;
-  return centeredConnectionCandidateIndex(ownCount, otherIds.length);
-}
-
-export function pairByAlignment(ownIds: string[], otherIds: string[], candidateIndex: number): { ownId: string; otherId: string }[] {
-  const maximum = connectionCandidateCount(ownIds.length, otherIds.length) - 1;
-  const selected = Math.max(0, Math.min(maximum, Math.round(candidateIndex)));
-  const shift = selected - (ownIds.length - 1);
-  return ownIds.flatMap((ownId, ownIndex) => {
-    const otherIndex = ownIndex + shift;
-    return otherIndex >= 0 && otherIndex < otherIds.length
-      ? [{ ownId, otherId: otherIds[otherIndex] }]
-      : [];
-  });
-}
-
-export function alignPathsToConnection(state: MapState, paths: Point[][], targetTrackId: string, candidateIndex: number, anchor: Point): void {
-  const targetIds = groupTrackIds(state, targetTrackId);
-  const ownIds = paths.map((_, index) => `preview-${index}`);
-  const pairs = pairByAlignment(ownIds, targetIds, candidateIndex);
-  if (pairs.length === 0) return;
-  const clickedIndex = targetIds.indexOf(targetTrackId);
-  const pair = [...pairs].sort((a, b) => Math.abs(targetIds.indexOf(a.otherId) - clickedIndex) - Math.abs(targetIds.indexOf(b.otherId) - clickedIndex))[0];
-  const ownIndex = ownIds.indexOf(pair.ownId);
-  const target = state.tracks.find((track) => track.id === pair.otherId);
-  if (ownIndex < 0 || !target) return;
-  const targetPoint = nearestPointOnPath(sampleTrack(target), anchor);
-  const shift = { x: targetPoint.x - paths[ownIndex][0].x, y: targetPoint.y - paths[ownIndex][0].y };
-  for (const path of paths) for (const point of path) { point.x += shift.x; point.y += shift.y; }
-}
-
-export function alignPathEndsToConnection(state: MapState, paths: Point[][], targetTrackId: string, candidateIndex: number, anchor: Point): void {
-  const targetIds = orderedEndTargetIds(state, targetTrackId, paths, anchor);
-  const targetPoints = targetIds.map((id) => {
-    const target = state.tracks.find((track) => track.id === id);
-    return target ? nearestPointOnPath(sampleTrack(target), anchor) : anchor;
-  });
-  const shift = Math.max(0, Math.min(connectionCandidateCount(paths.length, targetIds.length) - 1, Math.round(candidateIndex))) - (paths.length - 1);
-  for (let ownIndex = 0; ownIndex < paths.length; ownIndex += 1) {
-    if (paths[ownIndex].length === 0) continue;
-    const path = paths[ownIndex];
-    const targetIndex = ownIndex + shift;
-    const targetPoint = extrapolatedBundlePoint(targetPoints, targetIndex, paths, ownIndex);
-    const currentEnd = path.at(-1)!;
-    const correction = { x: targetPoint.x - currentEnd.x, y: targetPoint.y - currentEnd.y };
-    const distances = [0];
-    for (let index = 1; index < path.length; index += 1) {
-      distances.push(distances[index - 1] + Math.hypot(path[index].x - path[index - 1].x, path[index].y - path[index - 1].y));
-    }
-    const totalLength = distances.at(-1)!;
-    for (let index = 0; index < path.length; index += 1) {
-      const progress = totalLength > 1e-9 ? distances[index] / totalLength : index / Math.max(1, path.length - 1);
-      // Smoothstep has zero slope at both ends, so distributing the lateral
-      // correction does not create a kink at either connection tangent.
-      const weight = progress * progress * (3 - 2 * progress);
-      path[index] = {
-        x: path[index].x + correction.x * weight,
-        y: path[index].y + correction.y * weight,
-      };
-    }
-  }
-}
-
-function orderedEndTargetIds(state: MapState, targetTrackId: string, paths: Point[][], anchor: Point): string[] {
-  const targetIds = groupTrackIds(state, targetTrackId);
-  if (targetIds.length < 2 || paths.length < 2) return targetIds;
-  const targetPoints = targetIds.map((id) => {
-    const target = state.tracks.find((track) => track.id === id);
-    return target ? nearestPointOnPath(sampleTrack(target), anchor) : anchor;
-  });
-  const firstPathEnd = paths[0].at(-1)!;
-  const lastPathEnd = paths.at(-1)!.at(-1)!;
-  const directCost = pointDistance(firstPathEnd, targetPoints[0]) + pointDistance(lastPathEnd, targetPoints.at(-1)!);
-  const reverseCost = pointDistance(firstPathEnd, targetPoints.at(-1)!) + pointDistance(lastPathEnd, targetPoints[0]);
-  return reverseCost < directCost ? [...targetIds].reverse() : targetIds;
-}
-
-function pointDistance(first: Point, second: Point): number {
-  return Math.hypot(first.x - second.x, first.y - second.y);
-}
-
-function extrapolatedBundlePoint(targetPoints: Point[], targetIndex: number, paths: Point[][], ownIndex: number): Point {
-  if (targetPoints.length === 0) return paths[ownIndex].at(-1)!;
-  if (targetIndex >= 0 && targetIndex < targetPoints.length) return targetPoints[targetIndex];
-  let spacing: Point;
-  let edgeIndex: number;
-  if (targetPoints.length >= 2 && targetIndex < 0) {
-    spacing = { x: targetPoints[1].x - targetPoints[0].x, y: targetPoints[1].y - targetPoints[0].y };
-    edgeIndex = 0;
-  } else if (targetPoints.length >= 2) {
-    const last = targetPoints.length - 1;
-    spacing = { x: targetPoints[last].x - targetPoints[last - 1].x, y: targetPoints[last].y - targetPoints[last - 1].y };
-    edgeIndex = last;
-  } else {
-    const neighborIndex = ownIndex > 0 ? ownIndex - 1 : ownIndex + 1;
-    const ownEnd = paths[ownIndex].at(-1)!;
-    const neighborEnd = paths[neighborIndex]?.at(-1);
-    spacing = neighborEnd
-      ? ownIndex > 0
-        ? { x: ownEnd.x - neighborEnd.x, y: ownEnd.y - neighborEnd.y }
-        : { x: neighborEnd.x - ownEnd.x, y: neighborEnd.y - ownEnd.y }
-      : { x: 0, y: 0 };
-    edgeIndex = 0;
-  }
-  const edge = targetPoints[edgeIndex];
-  const offset = targetIndex - edgeIndex;
-  return { x: edge.x + spacing.x * offset, y: edge.y + spacing.y * offset };
-}
-
-export function findTrackGroup(state: MapState, trackId: string): TrackGroup | undefined {
-  return state.trackGroups.find((group) => group.trackIds.includes(trackId));
-}
-
-function groupTrackIds(state: MapState, trackId: string): string[] {
-  return findTrackGroup(state, trackId)?.trackIds ?? [trackId];
-}
-
-function nearestPointOnPath(points: Point[], point: Point): Point {
-  let nearest = points[0] ?? point;
-  let distance = Infinity;
-  for (let index = 0; index < points.length - 1; index += 1) {
-    const candidate = closestPointOnSegment(point, points[index], points[index + 1]);
-    if (candidate.distance < distance) { nearest = candidate.point; distance = candidate.distance; }
-  }
-  return nearest;
-}
-
 // 転てつ器の分岐側線形を生成する。
 // 分岐点では基準線の接線から始め、カタログの半径で番数ぶんだけ曲げる。
 // 生成物であるため、接線連続性は定義上かならず満たされる。
@@ -1381,15 +1059,18 @@ function createTurnout(next: MapState, command: Extract<MapCommand, { type: "tur
   const diverging = next.tracks.find((item) => item.id === divergingId)!;
   diverging.startConnection = { trackId: base.id, junctionId };
 
-  const turnout: Turnout = {
-    id: `turnout-${next.nextTurnoutId++}`,
-    junctionId,
+  const junction = next.junctions.find((j) => j.id === junctionId)!;
+  const turnout = {
+    id: junction.id,
+    position: junction.position,
+    ports: junction.ports,
+    kind: "turnout" as const,
     typeId: type.id,
     throughTrackId: base.id,
     divergingTrackId: divergingId,
     side: command.side,
   };
-  next.turnouts.push(turnout);
+  next.junctions[next.junctions.indexOf(junction)] = turnout;
   return { state: next, message: `${type.name}を${base.id}へ設置しました（分岐側 ${divergingId}）` };
 }
 
@@ -1429,6 +1110,7 @@ function connectTrackEnds(next: MapState, command: Extract<MapCommand, { type: "
   const junctionId = `junction-${next.nextJunctionId++}`;
   next.junctions.push({
     id: junctionId,
+    kind: "joint",
     position: { ...command.position },
     ports: [
       { trackId: first.id, location: firstEnd.location, distanceM: firstEnd.distanceM },
@@ -1483,6 +1165,7 @@ function attachTurnout(next: MapState, command: Extract<MapCommand, { type: "tur
   const junctionId = `junction-${next.nextJunctionId++}`;
   next.junctions.push({
     id: junctionId,
+    kind: "joint",
     position: { ...located.point },
     ports: [
       { trackId: base.id, location: located.location, distanceM: located.distanceM },
@@ -1492,14 +1175,14 @@ function attachTurnout(next: MapState, command: Extract<MapCommand, { type: "tur
   if (divergingLocation === "start") diverging.startConnection = { trackId: base.id, junctionId };
   else diverging.endConnection = { trackId: base.id, junctionId };
 
-  next.turnouts.push({
-    id: `turnout-${next.nextTurnoutId++}`,
-    junctionId,
+  next.junctions[next.junctions.length - 1] = {
+    ...next.junctions[next.junctions.length - 1],
+    kind: "turnout",
     typeId: type.id,
     throughTrackId: base.id,
     divergingTrackId: diverging.id,
     side: Math.sin(Math.atan2(divergingTangent.y, divergingTangent.x) - Math.atan2(baseTangent.y, baseTangent.x)) >= 0 ? "right" : "left",
-  });
+  };
   return { state: next, message: `${type.name}を${base.id}へ新設し${diverging.id}を接続しました` };
 }
 
@@ -1519,14 +1202,15 @@ function selectTurnoutTypeForAngle(angleRad: number) {
 }
 
 function deleteTurnout(next: MapState, command: Extract<MapCommand, { type: "turnout.delete" }>): CommandResult {
-  const index = next.turnouts.findIndex((item) => item.id === command.turnoutId);
+  const index = next.junctions.findIndex((item) => item.kind === "turnout" && item.id === command.junctionId);
   if (index < 0) throw new Error("転てつ器が存在しません");
-  const turnout = next.turnouts[index];
+  const turnout = next.junctions[index];
+  if (turnout.kind !== "turnout") throw new Error("分岐器ではありません");
   const placed = next.vehiclePlacements.find((p) => p.trackId === turnout.divergingTrackId);
   if (placed) throw new Error(`配置されている編成があるため転てつ器${turnout.id}を撤去できません`);
   assertTrackCanBeDeletedOrShortened(next, turnout.divergingTrackId);
 
-  next.turnouts.splice(index, 1);
+  next.junctions.splice(index, 1);
   next.tracks = next.tracks.filter((item) => item.id !== turnout.divergingTrackId);
   next.junctions = next.junctions.flatMap((junction) => {
     const ports = junction.ports.filter((port) => port.trackId !== turnout.divergingTrackId);
@@ -1591,6 +1275,14 @@ function createConnectionJunction(
   const id = `junction-${state.nextJunctionId++}`;
   state.junctions.push({
     id,
+    ...(located.location === "interior" ? {
+      kind: "turnout" as const,
+      typeId: "turnout-no18",
+      note: "線路途中への接続を分岐器として登録。形式は仮設定",
+      throughTrackId: otherTrackId,
+      divergingTrackId: ownTrackId,
+      side: (otherTangent.x * ownTangent.y - otherTangent.y * ownTangent.x >= 0 ? "right" : "left") as TurnoutSide,
+    } : { kind: "joint" as const }),
     position: { ...located.point },
     ports: [
       { trackId: ownTrackId, location: ownLocation, distanceM: ownLocation === "start" ? 0 : pathLength(ownPath) },

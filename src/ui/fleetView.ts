@@ -1,7 +1,6 @@
 import type { FormationOperationalStatus } from "../simulation/model";
 
-export type LeftSubTab = "formations" | "vehicles" | "acquire";
-export type AcquireCategory = "units" | "templates";
+export type LeftSubTab = "formations" | "vehicles";
 export type FormationFilter = "all" | "unplaced" | "placed" | "reserved" | "operating" | "awaiting-placement";
 export type DispatchMode = "immediate" | "scheduled";
 
@@ -9,7 +8,6 @@ export interface FleetUiState {
   selectedFormationId: string | null;
   selectedVehicleId: string | null;
   leftSubTab: LeftSubTab;
-  acquireCategory: AcquireCategory;
   formationFilter: FormationFilter;
   dispatchMode: DispatchMode;
   scheduledTimeText: string;
@@ -20,7 +18,6 @@ export function createInitialFleetUiState(): FleetUiState {
     selectedFormationId: null,
     selectedVehicleId: null,
     leftSubTab: "formations",
-    acquireCategory: "templates",
     formationFilter: "all",
     dispatchMode: "immediate",
     scheduledTimeText: "",

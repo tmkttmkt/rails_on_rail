@@ -5,11 +5,12 @@ import { parseSaveFile, createSaveFile, serializeSaveFile } from "../src/simulat
 import { prepareYardScenario } from "../src/simulation/yardScenario";
 import { executeCommand } from "../src/simulation/commands";
 import { validateYard } from "../src/simulation/yard";
+import { requireSave } from "./_requireSave";
 
 const source = process.argv[2] ?? "saves/osm-bekasovo-split.json";
 const output = process.argv[3] ?? "saves/osm-bekasovo-core.json";
 if (path.resolve(source).toLowerCase() === path.resolve(output).toLowerCase()) throw new Error("入力と出力は別ファイルにする");
-const original = parseSaveFile(fs.readFileSync(source, "utf8"));
+const original = requireSave(source);
 const initial = prepareYardScenario(original.state);
 console.log("試験上の役割:", JSON.stringify(initial.yard!.roles));
 let state = executeCommand(initial, { type: "yard.automatic", running: true }).state;

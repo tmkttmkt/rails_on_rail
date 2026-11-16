@@ -2,12 +2,13 @@ import { describe, expect, it } from "vitest";
 import { vehicleCatalog } from "../src/data/vehicleCatalog";
 
 describe("車両接続互換性", () => {
-  it("4種類の車両カタログを分離して読み込む", () => {
+  it("5種類の車両カタログを分離して読み込む", () => {
     expect(vehicleCatalog.locomotives).toHaveLength(4);
     expect(vehicleCatalog.poweredCars).toHaveLength(1);
+    expect(vehicleCatalog.electricMultipleUnits).toHaveLength(5);
     expect(vehicleCatalog.coaches).toHaveLength(1);
     expect(vehicleCatalog.wagons).toHaveLength(2);
-    expect(vehicleCatalog.vehicleDesigns).toHaveLength(8);
+    expect(vehicleCatalog.vehicleDesigns).toHaveLength(13);
   });
 
   it("同じ連結器と真空ブレーキを持つ機関車・客車を接続できる", () => {

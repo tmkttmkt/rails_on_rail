@@ -33,13 +33,15 @@ npm run generate:bekasovo-operation -- saves/osm-bekasovo.json saves/osm-bekasov
 
 ## 状態と安全上の境界
 
-- `MapState.yard` は任意項目。yard内部形式は2で、旧独立yard形式のセーブは再生成を要求する。
+- `MapState.yard` は任意項目。yard内部形式は3で、旧独立yard形式のセーブは再生成を要求する。
 - UIとAIは `yard.place/move/reverse/split/couple/cancel/automatic` を `executeCommand` で利用する。時間は既存の `simulation.tick` に従う。
 - 個体ID・長さ・動力・行先、車両順と複数線路上の占有、残移動経路、自動計画の進捗を保存する。
 - 経路全体と他列の占有・先行予約が競合すれば待機する。分岐近傍も保守的に排他する。全経路を先に確保するため、部分的に前進できる場合も出発待ちになる。
 - 自動計画は命令列であり、一般的な作業最適化ではない。今回の初期貨車順は方面ごとのまとまりを持つ。
-- 車両個体・編成所属は既存fleetが正本である。yardは編成IDと占有・経路を保持し、連結・解結・反転でfleetを更新する。同じ編成は車両管理でも見える。駅配置・本線との同時運転、操車中の線路編集は拒否する。
+- 車両個体・編成所属は既存fleetが正本である。yardは独立した車両列ID、個体参照の順序と占有・経路を保持する。連結・解結・反転で管理編成の所属は変更せず、明示的な再組成で更新する。同じ編成は車両管理でも見える。駅配置・本線との同時運転、操車中の線路編集は拒否する。
 - 重力ハンプ、信号連動、牽引力・制動距離、接続関係のない線路との車体干渉、継続的な貨物需要は未実装。分岐近傍の距離は実物の車両接触限界の保証ではない。
+
+[車両列・個体と機関車交換](stock-rows-and-locomotive-exchange.md)に個体配置・再組成・転走指示を記載する。
 
 根拠: [入換処理](../../src/simulation/yard.ts)、[試験計画](../../src/simulation/yardScenario.ts)、[テスト](../../tests/yard.test.ts)。
 関連: [Epic](../epics/yard-operations.md)、[Task](../tasks/2026-11-07_operate-bekasovo-yard.md)、[設計](../designs/bekasovo-yard-operations.md)。

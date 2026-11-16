@@ -1,4 +1,14 @@
-import type { StationStopPoint } from "./model";
+import type { Point } from "./model";
+
+/** 分割の対象。停車区間に始終点の座標を添えたもの。 */
+export interface PartitionSpan {
+  id: string;
+  trackId: string;
+  startM: number;
+  endM: number;
+  startPosition: Point;
+  endPosition: Point;
+}
 
 export interface StationPartitionOptions {
   maximumAngleDegrees: number;
@@ -7,7 +17,7 @@ export interface StationPartitionOptions {
 }
 
 /** 用途は推定せず、並行し長手方向が重なる停車範囲を線群へ分ける。 */
-export function partitionStationStopPoints(points: StationStopPoint[], options: StationPartitionOptions): StationStopPoint[][] {
+export function partitionSpans(points: PartitionSpan[], options: StationPartitionOptions): PartitionSpan[][] {
   const { maximumAngleDegrees, maximumLateralDistanceM, minimumOverlapRatio } = options;
   if (!Number.isFinite(maximumAngleDegrees) || maximumAngleDegrees < 0 || maximumAngleDegrees >= 90
     || !Number.isFinite(maximumLateralDistanceM) || maximumLateralDistanceM <= 0
@@ -32,7 +42,7 @@ export function partitionStationStopPoints(points: StationStopPoint[], options: 
       if (lateral <= maximumLateralDistanceM && overlap >= Math.min(length, otherLength) * minimumOverlapRatio) parent[root(i)] = root(j);
     }
   }
-  const groups = new Map<number, StationStopPoint[]>();
+  const groups = new Map<number, PartitionSpan[]>();
   points.forEach((point, i) => { const key = root(i); if (!groups.has(key)) groups.set(key, []); groups.get(key)!.push(point); });
   return [...groups.values()];
 }
@@ -42,8 +52,8 @@ export function partitionStationStopPoints(points: StationStopPoint[], options: 
  * 分岐支障で分断された同一線路の区間は長手方向に重ならないため、範囲単位の判定だけでは
  * 別の線群へ落ちて線群が無意味に分かれる。
  */
-export function partitionStationStopPointsByTrack(points: StationStopPoint[], options: StationPartitionOptions): StationStopPoint[][] {
-  let partitions = partitionStationStopPoints(points, options);
+export function partitionSpansByTrack(points: PartitionSpan[], options: StationPartitionOptions): PartitionSpan[][] {
+  let partitions = partitionSpans(points, options);
   for (let merged = true; merged;) {
     merged = false;
     for (let i = 0; i < partitions.length && !merged; i += 1) {

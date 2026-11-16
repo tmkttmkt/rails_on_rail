@@ -46,7 +46,7 @@ export function findYardPath(state: MapState, start: { trackId: string; distance
       if (!junction.ports.some((p) => p.trackId === node.trackId && Math.abs(p.distanceM - node.m) < EPS)) continue;
       for (const port of junction.ports) {
         if (port.trackId === node.trackId) continue;
-        const turnout = state.turnouts.find((t) => t.junctionId === junction.id && [t.throughTrackId, t.divergingTrackId].includes(node.trackId) && [t.throughTrackId, t.divergingTrackId].includes(port.trackId));
+        const turnout = junction.kind === "turnout" && [junction.throughTrackId, junction.divergingTrackId].includes(node.trackId) && [junction.throughTrackId, junction.divergingTrackId].includes(port.trackId);
         const threshold = Math.cos(turnout ? Math.atan(1 / 6) + Math.PI / 36 : Math.PI / 36);
         for (const dir of [1, -1]) {
           const nextList = cuts.get(port.trackId)!;

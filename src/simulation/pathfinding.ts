@@ -1,21 +1,8 @@
-import type {
-  CommercialStopType,
-  MapState,
-  Route,
-  RouteStop,
-  RouteTraversalLeg,
-  RouteTraversalTrack,
-} from "./model";
+import type { MapState, Route, RouteTraversalTrack } from "./model";
 import { findStationRoute } from "./operations";
+import { buildRouteStops, computeRouteLegs, type CreateRouteStopInput } from "./routeDomain";
+export type { CreateRouteStopInput } from "./routeDomain";
 
-export interface CreateRouteStopInput {
-  stationId: string;
-  trackId: string;
-  stopPointId?: string;
-  stopPointIndex?: number;
-  dwellSeconds?: number;
-  commercialType?: CommercialStopType;
-}
 
 export function findPhysicalRouteBetweenStops(
   state: MapState,
@@ -40,107 +27,10 @@ export function findPhysicalRouteBetweenStops(
   return { tracks, junctionIds: [], totalDistanceM };
 }
 
-export function buildOperationRoute(
-  state: MapState,
-  payload: {
-    id?: string;
-    servicePatternId?: string;
-    directionId?: string;
-    directionName?: string;
-    name: string;
-    stops: CreateRouteStopInput[];
-  }
-): Route {
-  if (payload.stops.length < 2) {
-    throw new Error("運行経路には2つ以上の停車駅を指定してください");
-  }
-  const normName = payload.name.trim();
-  if (!normName) {
-    throw new Error("運行経路名を入力してください");
-  }
-
-  const routeStops: RouteStop[] = [];
-
-  // Build RouteStop entries
-  for (let index = 0; index < payload.stops.length; index += 1) {
-    const stopInput = payload.stops[index];
-    const station = state.stations.find((s) => s.id === stopInput.stationId);
-    if (!station) {
-      throw new Error(`駅が存在しません: ${stopInput.stationId}`);
-    }
-    const track = state.tracks.find((t) => t.id === stopInput.trackId);
-    if (!track) {
-      throw new Error(`停車線路が存在しません: ${stopInput.trackId}`);
-    }
-
-    const stopPointIdx = stopInput.stopPointIndex ?? 0;
-    const stopPoint =
-      stopInput.stopPointId ? station.stopPoints.find((sp) => sp.id === stopInput.stopPointId && sp.trackId === track.id) :
-      stopInput.stopPointIndex !== undefined ? station.stopPoints[stopPointIdx] :
-      station.stopPoints.find((sp) => sp.trackId === track.id);
-    if (!stopPoint || stopPoint.trackId !== track.id) {
-      throw new Error(`駅 ${station.name} に線路 ${track.id} の停車地点がありません`);
-    }
-
-    const distM = (stopPoint.startDistanceM + stopPoint.endDistanceM) / 2;
-    const commType: CommercialStopType = stopInput.commercialType ?? "stop";
-    const dwell = commType === "pass" ? 0 : (stopInput.dwellSeconds ?? 30);
-
-    routeStops.push({
-      id: `rstop-${index + 1}-${station.id}`,
-      sequence: index + 1,
-      stationId: station.id,
-      trackId: track.id,
-      stopPointId: stopPoint.id,
-      stopPointIndex: stopPointIdx,
-      distanceM: distM,
-      commercialType: commType,
-      dwellSeconds: dwell,
-    });
-  }
-
-  // Compute RouteTraversalLeg list between consecutive stops
-  const legs: RouteTraversalLeg[] = [];
-  let totalDistanceM = 0;
-
-  for (let index = 0; index < routeStops.length - 1; index += 1) {
-    const from = routeStops[index];
-    const to = routeStops[index + 1];
-
-    if (from.stationId === to.stationId) {
-      throw new Error("同じ駅を続けて指定することはできません");
-    }
-
-    const legResult = findPhysicalRouteBetweenStops(state, from, to);
-
-    legs.push({
-      fromStopSequence: from.sequence,
-      toStopSequence: to.sequence,
-      tracks: legResult.tracks,
-      junctionIds: legResult.junctionIds,
-      totalDistanceM: legResult.totalDistanceM,
-    });
-
-    totalDistanceM += legResult.totalDistanceM;
-  }
-
-  const routeId = payload.id || `route-${state.nextRouteId++}`;
-  const now = state.clock.currentTimeMs;
-  const route: Route = {
-    id: routeId,
-    name: normName,
-    directionName: payload.directionName || "下り",
-    stops: routeStops,
-    legs,
-    stationIds: routeStops.map((s) => s.stationId),
-    servicePatternId: payload.servicePatternId,
-    directionId: payload.directionId,
-    totalDistanceM,
-    lengthM: totalDistanceM,
-    status: "active",
-    createdAtGameTimeMs: now,
-    updatedAtGameTimeMs: now,
-  };
-
-  return route;
+export function buildOperationRoute(state: MapState, payload: { id?: string; directionName?: string; name: string; stops: CreateRouteStopInput[] }): Route {
+  const name = payload.name.trim();
+  if (!name) throw new Error("運行経路名を入力してください");
+  const stops = buildRouteStops(state, payload.stops);
+  const { legs, totalDistanceM } = computeRouteLegs(state, stops);
+  return { id: payload.id || `route-${state.nextOperationId}`, name, directionName: payload.directionName || "下り", stops, legs, lengthM: totalDistanceM, totalDistanceM, status: "active" };
 }

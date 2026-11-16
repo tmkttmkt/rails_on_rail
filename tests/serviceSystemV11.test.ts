@@ -46,7 +46,7 @@ describe("P1: 路線・系統 (Line & ServiceSystem) 単体テスト", () => {
       displayOrder: 1,
     });
     expect(sys1.id).toBe("sys-1");
-    expect(sys1.lineId).toBe(line.id);
+    expect(sys1.lineIds).toEqual([line.id]);
     expect(sys1.name).toBe("快速アクティー");
     expect(sys1.shortName).toBe("アクティー");
     expect(sys1.color).toBe("#FF8800");

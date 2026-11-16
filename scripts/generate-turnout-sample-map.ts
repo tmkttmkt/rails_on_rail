@@ -39,7 +39,7 @@ types.forEach((type, index) => {
 run({ type: "station.createRange", name: "転てつ器見本", trackId: "track-1", startPosition: { x: 900, y: 0 }, endPosition: { x: 1300, y: 0 }, includeTrackGroup: false });
 
 const topology = inspectTrackRadii(state).topology;
-console.log(`転てつ器=${state.turnouts.length} 線路=${state.tracks.length} 接続点=${state.junctions.length}`);
+console.log(`転てつ器=${state.junctions.filter((j) => j.kind === "turnout").length} 線路=${state.tracks.length} 接続点=${state.junctions.length}`);
 console.log(`接続成分=${topology.connectedComponents.length} 不正接続=${topology.invalidConnections.length} 孤立線路=${topology.isolatedTrackIds.length}`);
 
 fs.mkdirSync(path.dirname(outputPath), { recursive: true });

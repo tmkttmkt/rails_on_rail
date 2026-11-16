@@ -7,12 +7,15 @@ import type {
 } from "./serviceModel";
 
 export interface CreateRouteStopPayload {
-  stationId: string;
-  trackId: string;
-  stopPointId?: string;
-  stopPointIndex?: number;
+  id?: string;
+  stationId?: string;
+  trackId?: string;
+  sectionId?: string;
   commercialType?: CommercialStopType;
   dwellSeconds?: number;
+  arrivalTime?: string;
+  departureTime?: string;
+  dayOffset?: number;
 }
 
 export type ServiceDomainCommand =
@@ -23,7 +26,8 @@ export type ServiceDomainCommand =
       type: "serviceSystem.create";
       payload: {
         id?: string;
-        lineId: string;
+        lineId?: string;
+        lineIds?: string[];
         name: string;
         shortName?: string;
         color?: string;
@@ -35,6 +39,7 @@ export type ServiceDomainCommand =
       type: "serviceSystem.update";
       payload: {
         id: string;
+        lineIds?: string[];
         name?: string;
         shortName?: string;
         color?: string;
@@ -79,7 +84,10 @@ export type ServiceDomainCommand =
         routeId?: string;
         calendar: ServiceCalendar;
         stopTimes?: OperationStopTime[];
+        stops?: CreateRouteStopPayload[];
+        directionName?: string;
         lineAssignments?: OperationLineAssignment[];
+        serviceSystemId?: string | null;
         description?: string;
       };
     }
@@ -92,7 +100,10 @@ export type ServiceDomainCommand =
         routeId?: string;
         calendar?: ServiceCalendar;
         stopTimes?: OperationStopTime[];
+        stops?: CreateRouteStopPayload[];
+        directionName?: string;
         lineAssignments?: OperationLineAssignment[];
+        serviceSystemId?: string | null;
         description?: string;
         markReviewed?: boolean;
       };

@@ -501,7 +501,7 @@ describe("Checkpoint D: 経路と発車 MapCommand", () => {
     expect(state.operatingTrains).toHaveLength(1);
     expect(state.operatingTrains[0].formationId).toBe("formation-1");
     expect(state.operatingTrains[0].speedKph).toBe(100);
-    expect(Object.values(state.trainRuns)[0].status).toBe("operating");
+    expect(Object.values(state.operationExecutions)[0].status).toBe("operating");
   });
 
   it("未来の絶対日時一回予約が作成・取消できる", () => {
@@ -524,7 +524,7 @@ describe("Checkpoint D: 経路と発車 MapCommand", () => {
     state = res.state;
 
     expect(res.message).toContain("発車予約を作成しました");
-    const run = Object.values(state.trainRuns)[0];
+    const run = Object.values(state.operationExecutions)[0];
     expect(run).toBeDefined();
     expect(run.status).toBe("reserved");
     expect(state.vehiclePlacements).toHaveLength(1); // 発車前は配置維持
@@ -536,7 +536,7 @@ describe("Checkpoint D: 経路と発車 MapCommand", () => {
     });
     state = cancelRes.state;
     expect(cancelRes.message).toContain("キャンセルしました");
-    expect(Object.values(state.trainRuns)[0].status).toBe("cancelled");
+    expect(Object.values(state.operationExecutions)[0].status).toBe("cancelled");
     expect(state.vehiclePlacements).toHaveLength(1); // 配置は維持
   });
 
@@ -561,11 +561,11 @@ describe("Checkpoint D: 経路と発車 MapCommand", () => {
     // 20秒経過 -> まだ発車しない
     state = executeCommand(state, { type: "simulation.tick", elapsedSeconds: 20 }).state;
     expect(state.operatingTrains).toHaveLength(0);
-    expect(Object.values(state.trainRuns)[0].status).toBe("reserved");
+    expect(Object.values(state.operationExecutions)[0].status).toBe("reserved");
 
     // さらに 300秒（大きなtick）経過 -> 予約時刻 (30秒) で発車し、その後走行
     state = executeCommand(state, { type: "simulation.tick", elapsedSeconds: 300 }).state;
-    expect(["operating", "completed"]).toContain(Object.values(state.trainRuns)[0].status);
+    expect(["operating", "completed"]).toContain(Object.values(state.operationExecutions)[0].status);
     expect(state.operatingTrains).toHaveLength(1);
     expect(state.vehiclePlacements).toHaveLength(1); // 終着駅 (B駅) に自動再配置されている
   });
@@ -594,8 +594,8 @@ describe("Checkpoint D: 経路と発車 MapCommand", () => {
     // tick で予約時刻へ到達
     state = executeCommand(state, { type: "simulation.tick", elapsedSeconds: 15 }).state;
 
-    expect(Object.values(state.trainRuns)[0].status).toBe("failed");
-    expect(Object.values(state.trainRuns)[0].failureReason).toContain("placement-missing");
+    expect(Object.values(state.operationExecutions)[0].status).toBe("failed");
+    expect(Object.values(state.operationExecutions)[0].failureReason).toContain("placement-missing");
     expect(state.operatingTrains).toHaveLength(0);
   });
 

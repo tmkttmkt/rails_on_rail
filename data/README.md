@@ -59,6 +59,8 @@ data/
   signaling/          信号、閉塞、列車検知、連動
   train-protection/   ATS、ATCなど地上・車上保安装置
   schemas/            YAMLを検証するJSON Schema
+  maps/               地図の生成設定。生成スクリプト専用
+  yard/               入換と側線試験のシナリオ設定
 ```
 
 ### `track/`
@@ -119,6 +121,20 @@ data/
 ### `vehicles/`
 
 製造会社が持つ車両設計を機関車、動力車、客車、貨車へ分けて定義する。連結器と貫通ブレーキ方式もこの領域で扱う。プレイヤー会社の形式と車両個体は保存データへ置く。詳細は[車両データ](vehicles/README.md)を参照する。
+
+## 読み取り規約
+
+**ゲーム本体（`src/simulation`・`src/ui`・`src/main.ts`）はこのディレクトリのファイルを直接読まない。**必ず`src/data`のカタログ層を経由する。
+
+|読む側|対象|
+|---|---|
+|`src/data`のカタログ|`track/`・`vehicles/`・`yard/`。読み込み時に`formatVersion`と値を検証する|
+|生成スクリプト（`scripts/`）|`maps/`。地図成果物を作るための設定で、ゲーム本体は読まない|
+|まだ誰も読まない|`legal/`・`power-facilities/`・`signaling/`・`train-protection/`・`schemas/`。領域とデータだけ先に定義した|
+
+カタログ層を通す理由は、検証を1箇所へ集めることと、依存の向きを`data/` → `src/data` → `src/simulation` の一本道に保つことである。`?raw`でYAMLを直接importする実装を`src/simulation`へ置かない。
+
+現在のカタログは`trackCatalog`・`vehicleCatalog`・`formationTemplateCatalog`・`yardConfig`・`stablingConfig`・`facilityTrialConfig`の6本である。新しいYAMLを足すときは、対応するカタログを`src/data`へ1本足す。
 
 ## 共通フィールド
 

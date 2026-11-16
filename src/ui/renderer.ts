@@ -1,12 +1,11 @@
-import { AREA_COLORS, bufferedHull, stationAreaPoints, stationComplexBounds } from "../simulation/stationAreas";
+import { PLACE_COLORS, bufferedHull, complexRanges, placeRangePoints, stationComplexBounds, usableSpans } from "../simulation/stationPlaces";
 import { yardFormation, yardVehicle, yardVehicleIds } from "../simulation/yardFleet";
-import { getFormationOperationalStatus, worldToScreen, type Camera, type MapState, type Point, type Viewport } from "../simulation/model";
+import { SPECIAL_FACILITY_LABELS, getFormationOperationalStatus, worldToScreen, type Camera, type MapState, type Point, type Viewport } from "../simulation/model";
 import { closestPointOnSegment, createParallelLines, sampleTrack, analyzeTrackLines } from "../simulation/geometry";
 import type { TrackGeometry } from "../simulation/model";
 import { trackCatalog } from "../data/trackCatalog";
-import { getUsableStablingSpans } from "../simulation/stabling";
 import { yardPoint, spanLength } from "../simulation/yard";
-import { alignPathEndsToConnection, alignPathsToConnection, findTrackGroup } from "../simulation/commands";
+import { alignPathEndsToConnection, alignPathsToConnection, findTrackGroup } from "../simulation/trackBundle";
 
 export interface PlacementPreviewState {
   formationId: string;
@@ -24,9 +23,12 @@ export interface PlacementPreviewState {
 }
 
 export interface RenderState {
-  showStationAreas?: boolean;
+  stationEditId?: string | null;
+  showStationEditHandles?: boolean;
+  stationStopDraft?: { stationId?: string; trackId: string; fixedM: number; sectionId?: string } | null;
+  showStationPlaces?: boolean;
   selectedStationComplexId?: string | null;
-  selectedStationAreaId?: string | null;
+  selectedPlaceId?: string | null;
   draftPoints: Point[];
   pointerWorld: Point | null;
   selectedTrackIds: string[];
@@ -47,7 +49,14 @@ export interface RenderState {
   stationScope: "single" | "bundle";
   placementPreview?: PlacementPreviewState | null;
   routeBuilderPreview?: { legs: any[]; isValid: boolean } | null;
+  /** 運行の作成・編集で選んでいる停車地点。停車区間と駅の印を線路色で囲う。 */
+  routeStops?: { stationId?: string; sectionId?: string }[] | null;
+  /** ドラッグ中の範囲選択の矩形（画面座標）。 */
+  selectionBox?: { start: Point; current: Point } | null;
 }
+
+/** 経路の線と同じ緑。運行で選んだ停車地点の囲みに使う。 */
+const ROUTE_COLOR = "#10b981";
 
 export function drawMap(
   context: CanvasRenderingContext2D,
@@ -73,17 +82,18 @@ export function drawMap(
   // グループの折りたたみは全モード共通の表示判断。用途領域の色面・番号は施設タブだけに保つ。
   const collapsedComplexes = collapsedStationComplexes(state, camera);
   const collapsedStations = collapsedStationIds(state, collapsedComplexes);
-  // 色面・番号を実際に描いている領域の停車場だけ、駅部品の代わりに領域表示へ置き換える。
+  // 色面・番号を実際に描いている停車場だけ、駅部品の代わりに色面表示へ置き換える。
   // 施設タブで他グループを選んでいる間も、そのグループの駅部品は消さない。
-  const areaStations = new Set(visibleAreas(state, renderState, collapsedComplexes).map((a) => a.stationId).filter((id): id is string => !!id));
+  const territoryStations = new Set(visiblePlaces(state, renderState, collapsedComplexes).filter((place) => place.role !== "platform").map((place) => place.id));
 
-  if (renderState.showStationAreas) drawStationAreaTerritories(context,state,camera,viewport,renderState,collapsedComplexes);
+  if (renderState.showStationPlaces) drawStationPlaceTerritories(context,state,camera,viewport,renderState,collapsedComplexes);
 
   for (const track of state.tracks) {
     const gaugeM = trackCatalog.getGauge(track.specification.gaugeId).gaugeMm / 1000;
     drawTrack(context, sampleTrack(track), camera, viewport, gaugeM, renderState.selectedTrackIds.includes(track.id), false);
   }
-  for (const route of Object.values(state.operationRoutes || {})) {
+  for (const plan of Object.values(state.operations)) {
+    const route = getResolvedRoute(state, plan.id)!;
     for (const leg of route.legs || []) {
       for (const traversal of leg.tracks || []) {
         const track = state.tracks.find((item) => item.id === traversal.trackId);
@@ -107,20 +117,33 @@ export function drawMap(
     }
   }
 
+  // 停車場ごとに囲む停車区間。番線未指定の地点はその停車場の全区間を囲む。
+  const routeStopSections = new Map<string, Set<string> | null>();
+  for (const stop of renderState.routeStops ?? []) {
+    if (!stop.stationId) continue;
+    const current = routeStopSections.get(stop.stationId);
+    if (current === null) continue;
+    if (!stop.sectionId) { routeStopSections.set(stop.stationId, null); continue; }
+    if (current) current.add(stop.sectionId);
+    else routeStopSections.set(stop.stationId, new Set([stop.sectionId]));
+  }
   for (const station of state.stations) {
     const selected = renderState.selectedStationIds.includes(station.id);
-    for (const stopPoint of station.stopPoints) {
+    const inRoute = routeStopSections.has(station.id);
+    const routeSections = routeStopSections.get(station.id) ?? null;
+    for (const stopPoint of usableSpans(state, station)) {
       const track = state.tracks.find((item) => item.id === stopPoint.trackId);
       if (!track) continue;
-      const spans = station.kind === "station"
-        ? [{ startM: stopPoint.startDistanceM, endM: stopPoint.endDistanceM }]
-        : getUsableStablingSpans(state, track, stopPoint.startDistanceM, stopPoint.endDistanceM);
-      for (const span of spans) {
+      for (const span of [stopPoint]) {
         const stationRange = slicePathByDistance(sampleTrack(track), span.startM, span.endM);
         if (stationRange.length >= 2) {
-          // 旅客の乗降がある駅は強調し、構内の停車場（車両基地・操車場・信号場）は
+          // 運行で選んだ停車区間は線路色の緑で囲う。番線まで選んでいる場合はその区間だけ。
+          if (inRoute && (routeSections === null || routeSections.has(span.sectionId))) {
+            strokePolyline(context, stationRange, camera, viewport, ROUTE_COLOR, station.role === "platform" ? 13 : 9);
+          }
+          // 旅客の乗降がある駅は強調し、側線の停車場（留置・引上げ・検修・信号場）は
           // 控えめに描く。構内は停車地点が多く、同じ強調では地図が読めなくなる。
-          if (station.kind === "station") {
+          if (station.role === "platform") {
             strokePolyline(context, stationRange, camera, viewport, selected ? "#a8322a" : "#d5a642", 7);
             strokePolyline(context, stationRange, camera, viewport, "#f4f0df", 3);
           } else {
@@ -131,11 +154,27 @@ export function drawMap(
     }
     // 折りたたみ中のグループは駅部品の代わりにグループを描く。拡大して展開したら駅部品へ戻す。
     if (collapsedStations.has(station.id)) continue;
-    if (renderState.showStationAreas && areaStations.has(station.id)) continue;
-    drawStation(context, station.position, station.unresolvedReason ? `${station.name}（ホーム未確定）` : station.name, camera, viewport, selected);
+    if (renderState.showStationPlaces && territoryStations.has(station.id)) continue;
+    drawStation(context, station.position, station.unresolvedReason ? `${station.name}（ホーム未確定）` : station.name, camera, viewport, selected, inRoute);
   }
   drawStationComplexSymbols(context,state,camera,viewport,renderState,collapsedComplexes);
-  if (renderState.showStationAreas) drawStationAreaNumbers(context,state,camera,viewport,renderState,collapsedComplexes);
+  for (const facility of state.specialFacilities) {
+    if (facility.complexId && collapsedComplexes.has(facility.complexId) && facility.id !== renderState.selectedPlaceId) continue;
+    if (renderState.showStationPlaces && renderState.selectedStationComplexId && facility.complexId !== renderState.selectedStationComplexId) continue;
+    const point = worldToScreen(facility.position, camera, viewport);
+    const selected = facility.id === renderState.selectedPlaceId;
+    context.beginPath();
+    context.rect(point.x - 8, point.y - 8, 16, 16);
+    context.fillStyle = selected ? "#a8322a" : "#8c5960";
+    context.fill();
+    context.strokeStyle = "#fff"; context.lineWidth = 1.5; context.stroke();
+    context.font = "bold 11px sans-serif"; context.textAlign = "center"; context.textBaseline = "middle";
+    context.fillStyle = "#fff"; context.fillText(SPECIAL_FACILITY_LABELS[facility.kind][0], point.x, point.y);
+    context.textAlign = "left"; context.textBaseline = "bottom";
+    context.strokeStyle = "#fff"; context.lineWidth = 3; context.strokeText(facility.name, point.x + 12, point.y - 5);
+    context.fillStyle = "#6b3840"; context.fillText(facility.name, point.x + 12, point.y - 5);
+  }
+  if (renderState.showStationPlaces) drawStationPlaceNumbers(context,state,camera,viewport,renderState,collapsedComplexes);
   if (state.yard) {
     for (const role of state.yard.roles) drawStation(context, yardPoint(state, role.trackId, role.distanceM), role.name, camera, viewport, false);
     for (const cut of state.yard.cuts) {
@@ -167,7 +206,7 @@ export function drawMap(
   for (const placement of state.vehiclePlacements) {
     const track = state.tracks.find((item) => item.id === placement.trackId);
     if (!track) continue;
-    const formation = state.fleet.formations.find((item) => item.id === placement.formationId);
+    const formation = getRuntimeFormation(state.fleet, placement.formationId);
     const status = getFormationOperationalStatus(state, placement.formationId);
     const trackPath = sampleTrack(track);
     const occupiedRange = slicePathByDistance(trackPath, placement.occupiedStartDistanceM, placement.occupiedEndDistanceM);
@@ -183,7 +222,8 @@ export function drawMap(
     }
   }
   for (const train of state.operatingTrains) {
-    const formation = state.fleet.formations.find((f) => f.id === train.formationId);
+    if (train.coupledToTrainId) continue;
+    const formation = getCurrentRunFormation(state, train);
     const status = formation ? getFormationOperationalStatus(state, formation.id) : "unplaced";
     drawOperatingTrain(context, train.position, train.name, train.state, status, camera, viewport);
   }
@@ -192,6 +232,28 @@ export function drawMap(
     drawPlacementPreview(context, state, renderState.placementPreview, camera, viewport);
   }
 
+  if (renderState.showStationEditHandles || renderState.stationEditId) {
+    const stations = renderState.showStationEditHandles ? state.stations : state.stations.filter((s) => s.id === renderState.stationEditId);
+    for (const station of stations) for (const part of usableSpans(state, station)) for (const position of [part.startPosition, part.endPosition]) {
+      const screen = worldToScreen(position, camera, viewport);
+      context.beginPath(); context.arc(screen.x, screen.y, 5, 0, Math.PI * 2);
+      context.fillStyle = "#fff"; context.fill(); context.strokeStyle = "#a8322a"; context.lineWidth = 2; context.stroke();
+    }
+  }
+  if (renderState.stationStopDraft && renderState.pointerWorld) {
+    const draft = renderState.stationStopDraft;
+    const track = state.tracks.find((t) => t.id === draft.trackId);
+    if (track) {
+      const path = sampleTrack(track), distance = distanceAlongPathAtPoint(path, renderState.pointerWorld);
+      const points = slicePathByDistance(path, Math.min(draft.fixedM, distance), Math.max(draft.fixedM, distance));
+      strokePolyline(context, points, camera, viewport, "#278b70", 8, [8,4]);
+      const tip = worldToScreen(yardPoint(state, track.id, distance), camera, viewport);
+      context.font = "bold 12px sans-serif"; context.textAlign = "left"; context.textBaseline = "bottom";
+      const label = `${Math.abs(distance-draft.fixedM).toFixed(1)} m`;
+      context.strokeStyle = "#fff"; context.lineWidth = 3; context.strokeText(label, tip.x+10, tip.y-8);
+      context.fillStyle = "#14603c"; context.fillText(label, tip.x+10, tip.y-8);
+    }
+  }
   if (renderState.stationRangeStart && renderState.pointerWorld) {
     const track = state.tracks.find((item) => item.id === renderState.stationRangeStart?.trackId);
     if (track) {
@@ -267,6 +329,21 @@ export function drawMap(
   context.stroke();
 
   context.restore();
+
+  // 範囲選択の矩形は画面座標で描く。カメラ回転の変換より後に置く。
+  if (renderState.selectionBox) {
+    const { start, current } = renderState.selectionBox;
+    const left = Math.min(start.x, current.x), top = Math.min(start.y, current.y);
+    const width = Math.abs(current.x - start.x), height = Math.abs(current.y - start.y);
+    context.save();
+    context.fillStyle = "rgba(42, 104, 168, .12)";
+    context.fillRect(left, top, width, height);
+    context.strokeStyle = "#2a68a8";
+    context.lineWidth = 1;
+    context.setLineDash([4, 3]);
+    context.strokeRect(left + .5, top + .5, width, height);
+    context.restore();
+  }
 }
 
 function drawOperatingTrain(
@@ -349,8 +426,16 @@ function drawPlacedFormation(context: CanvasRenderingContext2D, point: Point, na
   context.fillText(name, screen.x + 7, screen.y + 3);
 }
 
-function drawStation(context: CanvasRenderingContext2D, point: Point, name: string, camera: Camera, viewport: Viewport, selected: boolean): void {
+function drawStation(context: CanvasRenderingContext2D, point: Point, name: string, camera: Camera, viewport: Viewport, selected: boolean, inRoute = false): void {
   const screen = worldToScreen(point, camera, viewport);
+  if (inRoute) {
+    // 運行で選んだ駅は印も線路色で囲う。番線まで確定していなくても分かるようにする。
+    context.beginPath();
+    context.rect(screen.x - 8, screen.y - 8, 16, 16);
+    context.strokeStyle = ROUTE_COLOR;
+    context.lineWidth = 3;
+    context.stroke();
+  }
   context.beginPath();
   context.rect(screen.x - 5, screen.y - 5, 10, 10);
   context.fillStyle = selected ? "#a8322a" : "#f4f5f5";
@@ -539,16 +624,32 @@ export function collapsedStationComplexes(state: MapState, camera: Camera): Map<
 
 // 折りたたみ中のグループへ所属する停車場。駅部品の代わりにグループを描く対象。
 function collapsedStationIds(state: MapState, collapsed: Map<string, unknown>): Set<string> {
-  return new Set(state.stationAreas.filter((a) => a.stationId && collapsed.has(a.complexId)).map((a) => a.stationId!));
+  return new Set(state.stations.filter((s) => s.complexId && collapsed.has(s.complexId)).map((s) => s.id));
+}
+
+/** 地図に色面で描く対象。停車場を同じ形で扱う。 */
+interface MapPlace { id: string; name: string; role: string; complexId?: string; ranges: { trackId: string; startM: number; endM: number }[]; linear: boolean }
+function mapPlaces(state: MapState): MapPlace[] {
+  return [
+    ...state.stations.filter((s) => s.sections.length).map((s) => ({ id: s.id, name: s.name, role: s.role as string, complexId: s.complexId, ranges: s.sections, linear: s.role === "headshunt" || s.role === "unknown" })),
+  ];
 }
 
 function drawStationComplexSymbols(context:CanvasRenderingContext2D,state:MapState,camera:Camera,viewport:Viewport,view:RenderState,collapsed:Map<string,{center:Point;spanM:number}>):void {
   for (const group of state.stationComplexes) {
     const bounds = collapsed.get(group.id);
     if (!bounds) continue;
-    const areas = state.stationAreas.filter((a) => a.complexId === group.id);
+    const members = mapPlaces(state).filter((place) => place.complexId === group.id);
     const screen = worldToScreen(bounds.center, camera, viewport);
     const selected = group.id === view.selectedStationComplexId;
+    // 所属停車場が運行の停車地点なら、折りたたんでいても分かるよう線路色で囲う。
+    if ((view.routeStops ?? []).some((stop) => members.some((place) => place.id === stop.stationId))) {
+      context.beginPath();
+      context.rect(screen.x - 11, screen.y - 11, 22, 22);
+      context.strokeStyle = ROUTE_COLOR;
+      context.lineWidth = 3;
+      context.stroke();
+    }
     // 単独の停車場より一段大きい二重枠で、まとまりであることを示す。
     context.beginPath();
     context.rect(screen.x - 7, screen.y - 7, 14, 14);
@@ -562,7 +663,8 @@ function drawStationComplexSymbols(context:CanvasRenderingContext2D,state:MapSta
     context.strokeStyle = selected ? "#f4f0df" : "#aa7929";
     context.lineWidth = 1;
     context.stroke();
-    const label = `${group.name}（${areas.length}領域）`;
+    const count = members.length + state.specialFacilities.filter((f) => f.complexId === group.id).length;
+    const label = `${group.name}（${count}箇所）`;
     context.font = "bold 11px Tahoma, 'Yu Gothic UI', sans-serif";
     context.textBaseline = "bottom";
     context.lineWidth = 3;
@@ -574,31 +676,37 @@ function drawStationComplexSymbols(context:CanvasRenderingContext2D,state:MapSta
 }
 
 // 折りたたみ中のグループは点ほどの大きさしかないため、色面と番号を描かない。
-function visibleAreas(state: MapState,view:RenderState,collapsed:Map<string,unknown>) { return state.stationAreas.filter((a)=>(!view.selectedStationComplexId || a.complexId===view.selectedStationComplexId) && !collapsed.has(a.complexId)); }
-function drawStationAreaTerritories(context:CanvasRenderingContext2D,state:MapState,camera:Camera,viewport:Viewport,view:RenderState,collapsed:Map<string,unknown>):void {
-  const areas=visibleAreas(state,view,collapsed);
+// グループ外の停車場は、グループを選んでいないときだけ描く。
+function visiblePlaces(state: MapState,view:RenderState,collapsed:Map<string,unknown>) { return mapPlaces(state).filter((place)=>(!view.selectedStationComplexId || place.complexId===view.selectedStationComplexId) && !(place.complexId && collapsed.has(place.complexId))); }
+function drawStationPlaceTerritories(context:CanvasRenderingContext2D,state:MapState,camera:Camera,viewport:Viewport,view:RenderState,collapsed:Map<string,unknown>):void {
+  const places=visiblePlaces(state,view,collapsed);
   const polygon=(points:Point[],fill:string,stroke:string,lineWidth:number,dash:number[]=[])=>{
     if(points.length<3)return; const screen=points.map((p)=>worldToScreen(p,camera,viewport));context.beginPath();screen.forEach((p,i)=>i?context.lineTo(p.x,p.y):context.moveTo(p.x,p.y));context.closePath();context.fillStyle=fill;context.fill();context.strokeStyle=stroke;context.lineWidth=lineWidth;context.setLineDash(dash);context.stroke();context.setLineDash([]);
   };
   for(const group of state.stationComplexes.filter((g)=>(!view.selectedStationComplexId || g.id===view.selectedStationComplexId) && !collapsed.has(g.id))) {
-    const points=areas.filter((a)=>a.complexId===group.id).flatMap((a)=>stationAreaPoints(state,a));
-    polygon(bufferedHull(points,9),"#c5962910","#aa7929",1.8,[8,5]);
+    polygon(bufferedHull(placeRangePoints(state,complexRanges(state,group.id)),9),"#c5962910","#aa7929",1.8,[8,5]);
   }
-  for(const area of areas){
-    const color=AREA_COLORS[area.role],selected=area.id===view.selectedStationAreaId;
-    if(["throat","transit"].includes(area.role)) {
-      for(const range of area.ranges){const track=state.tracks.find((t)=>t.id===range.trackId)!;const points=slicePathByDistance(sampleTrack(track),range.startM,range.endM);strokePolyline(context,points,camera,viewport,color+(selected?"88":"44"),Math.max(selected?10:6,camera.zoom*6));}
-    } else polygon(bufferedHull(stationAreaPoints(state,area),3.5),color+(selected?"55":"28"),color,selected?2.5:1.2);
+  for(const place of places){
+    const color=PLACE_COLORS[place.role as keyof typeof PLACE_COLORS],selected=place.id===view.selectedPlaceId;
+    // 引上げ・用途未確認は線状に、留置できる場所は面で描く。
+    if(place.linear) {
+      for(const range of place.ranges){const track=state.tracks.find((t)=>t.id===range.trackId);if(!track)continue;const points=slicePathByDistance(sampleTrack(track),range.startM,range.endM);strokePolyline(context,points,camera,viewport,color+(selected?"88":"44"),Math.max(selected?10:6,camera.zoom*6));}
+    } else polygon(bufferedHull(placeRangePoints(state,place.ranges),3.5),color+(selected?"55":"28"),color,selected?2.5:1.2);
   }
 }
-function drawStationAreaNumbers(context:CanvasRenderingContext2D,state:MapState,camera:Camera,viewport:Viewport,view:RenderState,collapsed:Map<string,unknown>):void {
-  const areas=visibleAreas(state,view,collapsed);
-  areas.forEach((area)=>{
+function drawStationPlaceNumbers(context:CanvasRenderingContext2D,state:MapState,camera:Camera,viewport:Viewport,view:RenderState,collapsed:Map<string,unknown>):void {
+  const places=visiblePlaces(state,view,collapsed);
+  const all=mapPlaces(state);
+  places.forEach((place)=>{
     // 番号は所属グループ内の順。複数グループが同時に見えても一覧の番号と対応する。
-    const index=state.stationAreas.filter((a)=>a.complexId===area.complexId).findIndex((a)=>a.id===area.id);
-    const points=stationAreaPoints(state,area);if(!points.length)return;
+    const index=all.filter((item)=>item.complexId===place.complexId).findIndex((item)=>item.id===place.id);
+    const points=placeRangePoints(state,place.ranges);if(!points.length)return;
     const center={x:points.reduce((n,p)=>n+p.x,0)/points.length,y:points.reduce((n,p)=>n+p.y,0)/points.length};
-    const p=worldToScreen(center,camera,viewport);context.beginPath();context.arc(p.x,p.y,9,0,Math.PI*2);context.fillStyle=AREA_COLORS[area.role];context.fill();context.strokeStyle="white";context.lineWidth=2;context.stroke();context.font="bold 11px sans-serif";context.textAlign="center";context.textBaseline="middle";context.fillStyle="white";context.fillText(String(index+1),p.x,p.y);
-    if(area.id===view.selectedStationAreaId){context.textAlign="left";context.font="bold 12px sans-serif";context.lineWidth=4;context.strokeStyle="white";context.strokeText(area.name,p.x+14,p.y-13);context.fillStyle=AREA_COLORS[area.role];context.fillText(area.name,p.x+14,p.y-13);}
+    const color=PLACE_COLORS[place.role as keyof typeof PLACE_COLORS];
+    const p=worldToScreen(center,camera,viewport);context.beginPath();context.arc(p.x,p.y,9,0,Math.PI*2);context.fillStyle=color;context.fill();context.strokeStyle="white";context.lineWidth=2;context.stroke();context.font="bold 11px sans-serif";context.textAlign="center";context.textBaseline="middle";context.fillStyle="white";context.fillText(String(index+1),p.x,p.y);
+    if(place.id===view.selectedPlaceId){context.textAlign="left";context.font="bold 12px sans-serif";context.lineWidth=4;context.strokeStyle="white";context.strokeText(place.name,p.x+14,p.y-13);context.fillStyle=color;context.fillText(place.name,p.x+14,p.y-13);}
   });context.textAlign="left";context.textBaseline="alphabetic";
 }
+import { getResolvedRoute } from "../simulation/stopPosition";
+import { getRuntimeFormation } from "../simulation/fleet";
+import { getCurrentRunFormation } from "../simulation/coupledRuntime";

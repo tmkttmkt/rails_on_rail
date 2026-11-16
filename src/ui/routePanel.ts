@@ -1,13 +1,17 @@
+import { getResolvedRoute } from "../simulation/stopPosition";
 import type { MapState } from "../simulation/model";
 import { getRoutes } from "../simulation/selectors";
 import { getRoutePreflightInspection, getExactStopPointOptions } from "./uiHelpers";
 import type { CreateRouteStopInput } from "../simulation/routeDomain";
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
 
 export interface RouteUiState {
   selectedRouteId?: string;
   isCreatingRoute: boolean;
   editingRouteId?: string;
   draftName?: string;
+  /** 運行名が仮入力のままかどうか。手で直したら止める。 */
+  draftNameIsAuto?: boolean;
   draftDirectionName?: string;
   draftStops: CreateRouteStopInput[];
 }
@@ -48,11 +52,11 @@ export function renderRouteLeftPanel(
   return `
     <div class="panel-section">
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
-        <p class="eyebrow" style="margin: 0;">経路一覧 (${routes.length})</p>
-        <button id="route-create-open" data-testid="route-create-open" class="flat-action">＋ 経路追加</button>
+        <p class="eyebrow" style="margin: 0;">運行一覧 (${routes.length})</p>
+        <button id="route-create-open" data-testid="route-create-open" class="flat-action">＋ 運行追加</button>
       </div>
       <div class="route-list" style="max-height: calc(100vh - 200px); overflow-y: auto;">
-        ${routes.length === 0 ? `<p class="muted">経路が登録されていません</p>` : routeCardsHtml}
+        ${routes.length === 0 ? `<p class="muted">運行が登録されていません</p>` : routeCardsHtml}
       </div>
     </div>
   `;
@@ -65,7 +69,7 @@ export function renderRouteRightPanel(
   // 1. Create or Edit Route Builder
   if (uiState.isCreatingRoute || uiState.editingRouteId) {
     const isEdit = !!uiState.editingRouteId;
-    const editingRoute = uiState.editingRouteId ? state.routes[uiState.editingRouteId] : undefined;
+    const editingRoute = uiState.editingRouteId ? state.operations[uiState.editingRouteId] : undefined;
 
     const stops = uiState.draftStops;
 
@@ -102,7 +106,7 @@ export function renderRouteRightPanel(
     const stopsRowsHtml = stops
       .map((st, idx) => {
         const station = state.stations.find((s) => s.id === st.stationId);
-        const options = getExactStopPointOptions(state, st.stationId);
+        const options = getExactStopPointOptions(state, st.stationId ?? "");
         const isPass = st.commercialType === "pass";
 
         const trackOptionsHtml = options
@@ -130,6 +134,11 @@ export function renderRouteRightPanel(
               <input type="number" class="route-stop-dwell-input" data-index="${idx}" value="${st.dwellSeconds ?? 30}" min="0" max="600" ${isPass ? "disabled" : ""} style="width: 44px; font-size: 10px;" />
               <span style="font-size: 9px; color: #6b7280;">秒</span>
             </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap; margin-top:6px;">
+              <label>着 <input type="time" step="1" class="route-stop-arr" data-index="${idx}" value="${st.arrivalTime ?? ''}" /></label>
+              <label>発 <input type="time" step="1" class="route-stop-dep" data-index="${idx}" value="${st.departureTime ?? ''}" /></label>
+              <label>日跨ぎ <input type="number" min="0" class="route-stop-day" data-index="${idx}" value="${st.dayOffset ?? 0}" style="width:45px" /></label>
+            </div>
           </div>
         `;
       })
@@ -141,12 +150,13 @@ export function renderRouteRightPanel(
 
     return `
       <div class="panel-section" style="max-height: calc(100vh - 120px); overflow-y: auto;">
-        <p class="eyebrow">${isEdit ? `経路編集: ${editingRoute?.name}` : "新規経路作成"}</p>
+        <p class="eyebrow">${isEdit ? `運行の停車予定・経路編集: ${editingRoute?.name}` : "新規運行作成"}</p>
 
         <div style="display: flex; gap: 8px; margin-bottom: 8px;">
           <div style="flex: 2;">
-            <label style="font-size: 11px;">経路名 <span style="color: #ef4444;">*</span></label>
-            <input id="route-name-input" data-testid="route-name-input" type="text" value="${uiState.draftName || editingRoute?.name || ""}" placeholder="例: 本線下り快速" style="width: 100%; margin-top: 2px;" />
+            <label style="font-size: 11px;">運行名 <span style="color: #ef4444;">*</span></label>
+            <input id="route-name-input" data-testid="route-name-input" type="text" value="${esc(uiState.draftName || editingRoute?.name || "")}" placeholder="例: 本線下り快速" style="width: 100%; margin-top: 2px;" />
+            ${uiState.draftNameIsAuto && uiState.draftName ? `<p class="muted" style="font-size: 10px; margin: 2px 0 0 0;">始発-終着から仮に付けています。直すとそのままになります。</p>` : ""}
           </div>
           <div style="flex: 1;">
             <label style="font-size: 11px;">方向名</label>
@@ -169,6 +179,7 @@ export function renderRouteRightPanel(
             </select>
             <button id="route-station-add-btn" class="ghost" style="font-size: 11px; padding: 2px 8px;">地点追加</button>
           </div>
+          <p class="muted" style="font-size: 10px; margin: 4px 0 0 0;">地図の駅・駅グループをクリックしても末尾に追加できます。</p>
         </div>
 
         <div style="display: flex; gap: 8px;">
@@ -180,7 +191,7 @@ export function renderRouteRightPanel(
   }
 
   // 2. Route Detail View
-  const selectedRoute = uiState.selectedRouteId ? state.routes[uiState.selectedRouteId] : undefined;
+  const selectedRoute = getResolvedRoute(state, uiState.selectedRouteId);
   if (!selectedRoute) {
     return `
       <div class="panel-section">
@@ -199,7 +210,7 @@ export function renderRouteRightPanel(
           <td style="padding: 4px; font-weight: bold;">${station?.name || st.stationId}</td>
           <td style="padding: 4px; color: #9ca3af;">線路 ${st.trackId}</td>
           <td style="padding: 4px;"><span class="badge ${isPass ? "warning" : "success"}" style="font-size: 9px;">${isPass ? "通過" : "停車"}</span></td>
-          <td style="padding: 4px; color: #9ca3af;">${isPass ? "-" : `${st.dwellSeconds}秒`}</td>
+          <td style="padding: 4px; color: #9ca3af;">${st.arrivalTime ?? "—"} / ${st.departureTime ?? "—"}（+${st.dayOffset ?? 0}日）</td>
         </tr>
       `;
     })
@@ -232,7 +243,7 @@ export function renderRouteRightPanel(
             <th style="padding: 4px;">駅名</th>
             <th style="padding: 4px;">線路</th>
             <th style="padding: 4px;">種別</th>
-            <th style="padding: 4px;">停車</th>
+            <th style="padding: 4px;">着 / 発</th>
           </tr>
         </thead>
         <tbody>

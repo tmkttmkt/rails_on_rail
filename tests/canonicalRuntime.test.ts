@@ -39,7 +39,7 @@ function setupCanonicalTestMap(): { state: MapState; station1Id: string; station
     name: "A→B線",
     stationIds: [station1Id, station2Id],
   }).state;
-  const routeId = Object.keys(state.operationRoutes)[0];
+  const routeId = Object.keys(state.operations)[0];
 
   state = executeCommand(state, {
     type: "fleet.formation-template.acquire",
@@ -61,25 +61,25 @@ function setupCanonicalTestMap(): { state: MapState; station1Id: string; station
 }
 
 describe("Canonical Runtime Model and Migration Invariants", () => {
-  it("1. Single canonical source: routes is primary collection and legacy reservations migrated", () => {
+  it("1. Single canonical source: operations own geometry and legacy reservations migrated", () => {
     const { state } = setupCanonicalTestMap();
-    expect(state.routes).toBeDefined();
+    expect(state.operations).toBeDefined();
     expect((state as any).dispatchReservations).toBeUndefined();
-    expect(state.operationRoutes).toBeDefined();
-    expect(state.trainRuns).toBeDefined();
+    expect(state.operations).toBeDefined();
+    expect(state.operationExecutions).toBeDefined();
   });
 
-  it("2. StationStopPoint and RouteStop have stable stopPointId", () => {
+  it("2. StationStopPoint and RouteStop have stable sectionId", () => {
     const { state, routeId } = setupCanonicalTestMap();
     const station = state.stations[0];
-    expect(station.stopPoints[0].id).toBeDefined();
-    expect(station.stopPoints[0].id).toMatch(/station-\d+-sp-1/);
+    expect(station.sections[0].id).toBeDefined();
+    expect(station.sections[0].id).toMatch(/station-\d+-s-1/);
 
-    const route = state.operationRoutes[routeId];
-    expect(route.stops[0].stopPointId).toBe(station.stopPoints[0].id);
+    const route = state.operations[routeId];
+    expect(route.stops[0].sectionId).toBe(station.sections[0].id);
   });
 
-  it("3. Legacy dispatch adapters create TrainRun without duplicate tick departures", () => {
+  it("3. 発車の予約と時間進行で二重発車しない", () => {
     let { state, formationId, routeId } = setupCanonicalTestMap();
 
     state = executeCommand(state, {
@@ -89,14 +89,14 @@ describe("Canonical Runtime Model and Migration Invariants", () => {
       departureTimeMs: state.clock.currentTimeMs + 10000,
     }).state;
 
-    expect(Object.values(state.trainRuns)).toHaveLength(1);
-    expect(Object.values(state.trainRuns)[0].status).toBe("reserved");
+    expect(Object.values(state.operationExecutions)).toHaveLength(1);
+    expect(Object.values(state.operationExecutions)[0].status).toBe("reserved");
     expect((state as any).dispatchReservations).toBeUndefined();
 
     // Advance tick to trigger departure
     state = executeCommand(state, { type: "simulation.tick", elapsedSeconds: 20 }).state;
     expect(state.operatingTrains).toHaveLength(1);
-    expect(Object.values(state.trainRuns)[0].status).toBe("operating");
+    expect(Object.values(state.operationExecutions)[0].status).toBe("operating");
 
     // Second tick does not duplicate departures or operating trains
     state = executeCommand(state, { type: "simulation.tick", elapsedSeconds: 20 }).state;
@@ -118,7 +118,7 @@ describe("Canonical Runtime Model and Migration Invariants", () => {
 
     // Tick to departure time
     state = executeCommand(state, { type: "simulation.tick", elapsedSeconds: 10 }).state;
-    const run = Object.values(state.trainRuns)[0];
+    const run = Object.values(state.operationExecutions)[0];
 
     expect(run.status).toBe("failed");
     expect(run.failureReason).toContain("start-track-mismatch");
@@ -198,10 +198,10 @@ describe("Canonical Runtime Model and Migration Invariants", () => {
     };
 
     const v11State = parseMapState(JSON.stringify(v9State));
-    expect(v11State.version).toBe(15);
-    expect(v11State.routes).toBeDefined();
+    expect(v11State.version).toBe(25);
+    expect(v11State.operations).toBeDefined();
     expect((v11State as any).dispatchReservations).toBeUndefined();
-    expect(v11State.routes["route-1"]).toBeDefined();
+    expect(v11State.operations[Object.values(v11State.operationExecutions)[0].operationId]).toBeDefined();
 
     const run = v11State.operationExecutions["run-res-1"];
     expect(run).toBeDefined();

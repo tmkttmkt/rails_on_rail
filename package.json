@@ -17,7 +17,8 @@
     "audit:tojo-stations": "vite-node scripts/audit-tojo-stations.ts",
     "generate:tojo-depots": "vite-node scripts/generate-tojo-depot-map.ts",
     "generate:bekasovo-operation": "vite-node scripts/generate-bekasovo-operation.ts",
-    "generate:turnout-sample-map": "vite-node scripts/generate-turnout-sample-map.ts"
+    "generate:turnout-sample-map": "vite-node scripts/generate-turnout-sample-map.ts",
+    "generate:architecture-page": "vite-node scripts/generate-architecture-page.ts"
   },
   "devDependencies": {
     "typescript": "^5.9.2",

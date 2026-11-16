@@ -5,6 +5,7 @@ import couplerSystemsYaml from "../../data/vehicles/coupler-systems.yaml?raw";
 import locomotivesYaml from "../../data/vehicles/locomotives.yaml?raw";
 import manufacturersYaml from "../../data/vehicles/manufacturers.yaml?raw";
 import poweredCarsYaml from "../../data/vehicles/powered-cars.yaml?raw";
+import emuYaml from "../../data/vehicles/tobu-30000.yaml?raw";
 import wagonsYaml from "../../data/vehicles/wagons.yaml?raw";
 
 export type VehicleEndName = "front" | "rear";
@@ -44,6 +45,16 @@ export interface VehicleDesign {
   };
   runningGear?: { gaugeMm?: number };
   capabilities?: { selfPropelled: boolean; canHaulOtherVehicles?: boolean };
+  massT?: number;
+  traction?: {maximumSpeedKmh?:number;maximumPowerKw?:number;propulsionType?:string};
+  performance?: VehiclePerformance;
+}
+
+export interface VehiclePerformance {
+  maximumSpeedKmh:number;
+  accelerationKmhPerSecond:number;
+  serviceDecelerationKmhPerSecond:number;
+  emergencyDecelerationKmhPerSecond:number;
 }
 
 interface CatalogFile<T> {
@@ -96,6 +107,7 @@ export class VehicleCatalog {
   readonly poweredCars: VehicleDesign[];
   readonly coaches: VehicleDesign[];
   readonly wagons: VehicleDesign[];
+  readonly electricMultipleUnits: VehicleDesign[];
   readonly vehicleDesigns: VehicleDesign[];
   private readonly couplersById: Map<string, CouplerSystem>;
   private readonly brakesById: Map<string, BrakeSystem>;
@@ -109,6 +121,7 @@ export class VehicleCatalog {
     poweredCars: VehicleDesign[],
     coaches: VehicleDesign[],
     wagons: VehicleDesign[],
+    electricMultipleUnits: VehicleDesign[] = [],
   ) {
     this.manufacturers = manufacturers;
     this.couplerSystems = couplerSystems;
@@ -117,7 +130,8 @@ export class VehicleCatalog {
     this.poweredCars = poweredCars;
     this.coaches = coaches;
     this.wagons = wagons;
-    this.vehicleDesigns = [...locomotives, ...poweredCars, ...coaches, ...wagons];
+    this.electricMultipleUnits=electricMultipleUnits;
+    this.vehicleDesigns = [...locomotives, ...poweredCars, ...coaches, ...wagons,...electricMultipleUnits];
 
     const manufacturersById = indexById(manufacturers, "車両製造会社カタログ");
     this.couplersById = indexById(couplerSystems, "連結器カタログ");
@@ -135,6 +149,7 @@ export class VehicleCatalog {
     }
 
     for (const vehicle of this.vehicleDesigns) {
+      if(vehicle.performance&&(["maximumSpeedKmh","accelerationKmhPerSecond","serviceDecelerationKmhPerSecond","emergencyDecelerationKmhPerSecond"] as const).some(key=>!Number.isFinite(vehicle.performance![key])||vehicle.performance![key]<=0))throw new Error(`${vehicle.id}の簡易性能が不正です`);
       if (!manufacturersById.has(vehicle.manufacturerId)) {
         throw new Error(`${vehicle.id}の製造会社が存在しません: ${vehicle.manufacturerId}`);
       }
@@ -223,4 +238,5 @@ export const vehicleCatalog = new VehicleCatalog(
   poweredCars,
   coaches,
   wagons,
+  readCatalog<VehicleDesign>(emuYaml,"vehicle-emu").items,
 );

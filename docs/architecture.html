@@ -1,0 +1,1520 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Rails on Rail 構造図</title>
+<!-- このファイルは npm run generate:architecture-page で docs/src の4文書から生成する。直接編集しない。 -->
+<style>
+  /* 配色はゲーム本体の src/style.css と PLACE_COLORS に合わせる。 */
+  :root {
+    --ground: #e7eaec; --panel: #f2f4f4; --paper: #fbfbfa;
+    --ink: #17191a; --ink-soft: #4c565c; --ink-faint: #6e787d;
+    --rail: #596a79; --accent: #3f6a8a; --data: #244f70;
+    --line: #b7c0c5; --line-soft: #d2d9dc;
+    --sans: "Yu Gothic UI", "Hiragino Kaku Gothic ProN", Meiryo, Tahoma, system-ui, sans-serif;
+    --mono: Consolas, "Courier New", "BIZ UDGothic", monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ground: #13171a; --panel: #1b2126; --paper: #f7f7f6;
+      --ink: #e2e7e9; --ink-soft: #a7b2b8; --ink-faint: #828d93;
+      --rail: #93a7b5; --accent: #85b0cd; --data: #9fc6e0;
+      --line: #334049; --line-soft: #283137;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--ground); color: var(--ink);
+    font-family: var(--sans); font-size: 15px; line-height: 1.8;
+  }
+  .sheet {
+    padding: 30px 20px 56px;
+    display: grid; grid-template-columns: 210px minmax(0, 1fr); gap: 36px; align-items: start;
+  }
+  @media (max-width: 900px) { .sheet { grid-template-columns: minmax(0, 1fr); gap: 24px; } }
+  .masthead { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 22px; }
+  .masthead h1 { margin: 0; font-size: clamp(26px, 4vw, 38px); font-weight: 700; letter-spacing: -0.015em; }
+  .version { font-family: var(--mono); font-size: 12px; font-weight: 600; padding: 3px 9px; color: var(--paper); background: var(--rail); white-space: nowrap; margin-bottom: 7px; }
+  .lede { grid-column: 1 / -1; max-width: 76ch; margin: -12px 0 0; color: var(--ink-soft); }
+  code { font-family: var(--mono); font-size: .88em; color: var(--data); }
+  a { color: var(--accent); }
+  nav { position: sticky; top: 20px; display: grid; gap: 2px; }
+  @media (max-width: 900px) { nav { position: static; grid-auto-flow: column; grid-auto-columns: max-content; overflow-x: auto; } }
+  nav a { padding: 6px 10px; color: var(--ink-soft); text-decoration: none; font-size: 13px; border-left: 3px solid var(--line-soft); white-space: nowrap; }
+  @media (max-width: 900px) { nav a { border-left: 0; border-bottom: 3px solid var(--line-soft); } }
+  nav a:hover { color: var(--ink); border-color: var(--accent); background: var(--panel); }
+  nav .nav-title { font-size: 10px; letter-spacing: .16em; color: var(--ink-faint); padding: 0 10px 6px 13px; }
+  @media (max-width: 900px) { nav .nav-title { display: none; } }
+  main { display: grid; min-width: 0; }
+  section { padding-block: 46px 2px; border-top: 1px solid var(--line-soft); }
+  section:first-of-type { padding-top: 0; border-top: 0; }
+  section > h2 { margin: 0 0 6px; font-family: var(--mono); font-size: 12px; font-weight: 600; letter-spacing: .1em; color: var(--accent); }
+  section > h3 { margin: 0 0 12px; font-size: 27px; font-weight: 700; letter-spacing: -0.022em; line-height: 1.3; }
+  section p { margin: 0 0 18px; max-width: 76ch; color: var(--ink-soft); }
+  section p strong, .md-list strong, table.md strong { color: var(--ink); font-weight: 700; }
+  h4 { margin: 40px 0 12px; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; scroll-margin-top: 16px; }
+  h5 { margin: 30px 0 10px; font-size: 15px; font-weight: 700; scroll-margin-top: 16px; }
+  h6 { margin: 24px 0 8px; font-size: 14px; font-weight: 700; color: var(--ink-soft); scroll-margin-top: 16px; }
+  .md-list { margin: 0 0 20px; padding-left: 22px; display: grid; gap: 8px; max-width: 86ch; color: var(--ink-soft); }
+  .md-list--nested { margin: 8px 0 0; gap: 6px; }
+  figure { margin: 0 0 14px; }
+  /* 図面は白紙に描く。どちらのテーマでもmermaidの既定色が読める。 */
+  .plate { background: var(--paper); border: 1px solid var(--line-soft); border-radius: 3px; overflow-x: auto; padding: 26px 24px; display: flex; justify-content: center; }
+  /* mermaidの既定パレットは紫寄りで、このページの鋼色とぶつかる。彩度だけ落として馴染ませる。
+     書体は変えない。mermaidは自分の書体で文字幅を測って箱の寸法を決めるため、
+     あとからCSSで差し替えると文字が箱に収まらず途中で切れる。 */
+  /* pre はフレックス項目なので、幅を与えないと内容の実寸（図の素の大きさ）で止まる。
+     その中のSVGの max-width: 100% は伸びる先を持たず、図が小さいまま残る。 */
+  .plate pre.mermaid { margin: 0 auto; filter: saturate(.66); width: 100%; max-width: 1600px; }
+  .plate--tall pre.mermaid { max-width: 1000px; }
+  /* 広げるのに外すのは max-width だけ。width や height を上書きすると縦横比が崩れる。 */
+  .plate pre.mermaid svg { max-width: min(100%, 1600px) !important; display: block; margin-inline: auto; }
+  .plate--tall pre.mermaid svg { max-width: min(100%, 1000px) !important; }
+  figcaption { margin-top: 9px; font-size: 12.5px; color: var(--ink-faint); max-width: 76ch; }
+  pre.code { margin: 0 0 20px; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line-soft); border-radius: 3px; overflow-x: auto; font-size: 12.5px; line-height: 1.7; }
+  pre.code code { color: var(--ink-soft); }
+  .scroll-x { overflow-x: auto; margin: 0 0 22px; }
+  table.md { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+  table.md th, table.md td { text-align: left; padding: 7px 14px 7px 0; border-bottom: 1px solid var(--line-soft); vertical-align: top; }
+  table.md thead th { font-size: 11px; letter-spacing: .04em; font-weight: 600; color: var(--ink-faint); border-bottom: 1px solid var(--line); white-space: nowrap; }
+  table.md tbody th { font-weight: 600; }
+  table.md tbody td { color: var(--ink-soft); }
+  table.md td.num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+  table.md tbody tr:last-child th, table.md tbody tr:last-child td { border-bottom: 0; }
+  .source { margin-top: 26px; padding-top: 12px; border-top: 1px solid var(--line-soft); font-size: 13px; color: var(--ink-faint); }
+  footer { grid-column: 1 / -1; margin-top: 10px; padding-top: 18px; border-top: 1px solid var(--line-soft); font-size: 12.5px; color: var(--ink-faint); max-width: 80ch; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+</style>
+</head>
+<body>
+<div class="sheet">
+  <header class="masthead">
+    <h1>Rails on Rail 構造図</h1>
+    <span class="version">保存形式 v18</span>
+  </header>
+  <p class="lede">
+    AIへ実装を指示する前に、触る範囲と波及先を決めるための4種・図版13枚。本文・表・読みどころも含めて1ファイルに収めている。
+    依存の本数・行数・件数はリポジトリから機械的に数えた実測値である。
+  </p>
+
+  <nav aria-label="図の索引">
+    <p class="nav-title">4枚の図</p>
+    <a href="#components">1 コンポーネント図</a>
+    <a href="#classes">2 クラス図</a>
+    <a href="#er">3 ER図</a>
+    <a href="#flows">4 シーケンス図</a>
+  </nav>
+
+  <main>
+    <section id="components">
+      <h2>図 1</h2>
+      <h3>コンポーネント図</h3>
+      <p>どこを触ると何に波及するかを見るための図。1枚に詰めると線が交差して読めないため、<strong>全体・UIの内側・シミュレーションの内側</strong>の3枚に分けている。</p>
+      <ul class="md-list">
+        <li><strong>箱</strong>は読める名前で書いている。対応するパスとファイルは<a href="#components-群の中身">群の中身</a>で引く。</li>
+        <li><strong>矢印</strong>は<code>import</code>の向き、数字は<code>import</code>文の本数。2026-11-14時点の<code>src</code>配下を機械的に数えた実測値である。同じモジュールを2回<code>import</code>している箇所はその分数える。</li>
+        <li><strong>数はゲーム本体だけで数えている。</strong><code>src</code>にはゲームから呼ばれず生成スクリプトとテストだけが使う4ファイルがあり、これを除外している。<a href="#components-ゲーム本体から呼ばれないファイル">ゲーム本体から呼ばれないファイル</a>を参照。</li>
+        <li><strong>破線</strong>は型だけの参照、または現在どこからも呼ばれていない経路で、実行時の依存はない。</li>
+        <li>生成スクリプトと開発サーバーはゲーム本体の構造ではないため、この図には出さない。<a href="#flows">保存と読込の経路</a>で扱う。</li>
+      </ul>
+      <h4 id="components-1.-全体">1. 全体</h4>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+flowchart LR
+  MAIN["メイン"]
+  UI["UI"]
+  SIM["シミュレーション"]
+  CAT["カタログ"]
+  DEF["データ定義"]
+  SAVES["セーブJSON"]
+
+  MAIN --&gt;|15| UI
+  MAIN --&gt;|11| SIM
+  MAIN --&gt;|1| CAT
+  UI --&gt;|46| SIM
+  UI --&gt;|3| CAT
+  SIM --&gt;|15| CAT
+  CAT -.-&gt;|"型だけ 1"| SIM
+  CAT --&gt; DEF
+  SIM &lt;--&gt; SAVES
+</pre></div>
+        <figcaption>依存はデータ定義→カタログ→シミュレーション→UI→メインの一方向に流れる。シミュレーションからUI・メインへの import は0本。</figcaption>
+      </figure>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">箱</th><th scope="col">パス</th><th scope="col">役割</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">メイン</th><td><code>src/main.ts</code></td><td>ゲーム状態を1つ持ち、命令を実行して画面を更新する</td></tr>
+          <tr><th scope="row">UI</th><td><code>src/ui</code></td><td>状態を読んで画面を作り、操作を命令へ変える</td></tr>
+          <tr><th scope="row">シミュレーション</th><td><code>src/simulation</code></td><td>ゲーム規則。型・命令・検証・計算</td></tr>
+          <tr><th scope="row">カタログ</th><td><code>src/data</code></td><td><strong>コード。</strong>データ定義を読み込み、検証して型で引けるようにする</td></tr>
+          <tr><th scope="row">データ定義</th><td><code>data/</code></td><td><strong>人が書くYAML。</strong>規格・シナリオ設定・制度データ</td></tr>
+          <tr><th scope="row">セーブJSON</th><td><code>saves/</code></td><td>保存形式v25のマップ</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><code>カタログ</code>と<code>データ定義</code>は層が違う。カタログは<code>src/data</code>の6ファイルの<strong>TypeScript</strong>で、<code>data/</code>配下のYAMLを<code>?raw</code>で読み込み、<code>formatVersion</code>と値を検証してから公開する。</p>
+      <p>依存は<code>データ定義 → カタログ → シミュレーション → UI → メイン</code>の一方向に流れる。<strong>シミュレーションからUI・メインへの<code>import</code>は0本。</strong>逆向きが1本入った時点でこの性質は失われる。</p>
+      <h5 id="components-データ定義の中身">データ定義の中身</h5>
+      <p><code>data/</code>は35ファイルある。規格だけではなく、シナリオ設定と制度データも同じ場所にある。</p>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">領域</th><th scope="col">本数</th><th scope="col">読む側</th></tr></thead>
+          <tbody>
+          <tr><th scope="row"><code>track/</code>（軌間・レール・路盤・支持方式・プリセット・転てつ器）</th><td class="num">6</td><td>カタログ（<code>trackCatalog</code>）</td></tr>
+          <tr><th scope="row"><code>vehicles/</code>（機関車・動力車・客車・貨車・ブレーキ・連結器・製造者）</th><td class="num">7</td><td>カタログ（<code>vehicleCatalog</code>）</td></tr>
+          <tr><th scope="row"><code>vehicles/formation-templates.yaml</code></th><td class="num">1</td><td>カタログ（<code>formationTemplateCatalog</code>）</td></tr>
+          <tr><th scope="row"><code>track/stabling.yaml</code>（留置の必要線路間隔）</th><td class="num">1</td><td>カタログ（<code>stablingConfig</code>）</td></tr>
+          <tr><th scope="row"><code>yard/prototype.yaml</code>（入換試作の設定）</th><td class="num">1</td><td>カタログ（<code>yardConfig</code>）</td></tr>
+          <tr><th scope="row"><code>yard/facility-trial.yaml</code>（側線試験の設定）</th><td class="num">1</td><td>カタログ（<code>facilityTrialConfig</code>）</td></tr>
+          <tr><th scope="row"><code>maps/</code>（地図の生成設定）</th><td class="num">4</td><td><strong>生成スクリプトだけ。</strong>ゲーム本体は読まない</td></tr>
+          <tr><th scope="row"><code>legal/</code>（法制度・違反・特例・取締方針）</th><td class="num">4</td><td><strong>まだ誰も読まない。</strong>領域とデータだけ定義済み</td></tr>
+          <tr><th scope="row"><code>sources.yaml</code>（出典）</th><td class="num">1</td><td>読まない。記録用</td></tr>
+          <tr><th scope="row">README</th><td class="num">7</td><td>—</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>読み取りの規約は<a href="../data/README.md#読み取り規約">データ定義の入口</a>にある。</p>
+      <h4 id="components-2.-UIの内側">2. UIの内側</h4>
+      <p><strong>上部タブ11個から、それを描くファイルまでを1枚にした。</strong>この図だけ矢印の意味が違い、<code>import</code>の本数ではなく<strong>「使う」の関係</strong>を示す。タブが出すパネル、パネルが使う部品である。<code>import</code>の実数は<a href="#components-どのタブがゲーム規則のどこを呼ぶか">どのタブがゲーム規則のどこを呼ぶか</a>で引く。</p>
+      <p>タブの切替（<code>appMode</code>）とパネルの配線はすべてメインにある。パネル同士の横のつながりは8本しかなく、どのパネルも他のタブを知らない。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+flowchart TB
+  MAIN["メイン"]
+
+  subgraph TABS["上部タブ 11"]
+    TMAP["地図"]
+    TCON["建設"]
+    TLINE["路線・系統"]
+    TROUTE["経路"]
+    TSCH["運行"]
+    TDUTY["運用"]
+    TYARD["操車"]
+    TFAC["施設"]
+    TVEH["車両"]
+    TMNG["経営 未実装"]
+    TSTAT["統計 未実装"]
+  end
+
+  subgraph PANELS["パネル 10ファイル"]
+    PCON["駅編集の操作欄"]
+    PSIDE["側線登録と試験"]
+    PLINE["路線と系統の編集"]
+    PROUTE["停車順と経路"]
+    PSCH["時刻の編集"]
+    PDUTY["一日の仕事の編集"]
+    PYARD["入換の操作"]
+    PIDX["施設一覧"]
+    PCPX["駅グループの編集"]
+    PFLEET["車両と編成"]
+    PPLACE["停車場エディタ"]
+    PSPEC["設備エディタ"]
+  end
+
+  subgraph PARTS["部品 2ファイル"]
+    EPRE["発車前の判定"]
+    EFVIEW["車両タブのUI状態"]
+  end
+
+  subgraph COMMON["全タブ共通 2ファイル"]
+    DRAW["地図描画"]
+    KEYS["キー割当"]
+  end
+
+  MAIN --&gt; TMAP
+  MAIN --&gt; TCON
+  MAIN --&gt; TLINE
+  MAIN --&gt; TROUTE
+  MAIN --&gt; TSCH
+  MAIN --&gt; TDUTY
+  MAIN --&gt; TYARD
+  MAIN --&gt; TFAC
+  MAIN --&gt; TVEH
+  MAIN --&gt; TMNG
+  MAIN --&gt; TSTAT
+  MAIN --&gt; DRAW
+  MAIN --&gt; KEYS
+
+  TCON --&gt; PCON
+  TCON --&gt; PSIDE
+  TLINE --&gt; PLINE
+  TROUTE --&gt; PROUTE
+  TSCH --&gt; PSCH
+  TDUTY --&gt; PDUTY
+  TYARD --&gt; PYARD
+  TFAC --&gt; PIDX
+  TFAC --&gt; PCPX
+  TFAC --&gt; PPLACE
+  TFAC --&gt; PSPEC
+  TVEH --&gt; PFLEET
+
+  PROUTE --&gt; EPRE
+  PSCH --&gt; EPRE
+  PDUTY --&gt; EPRE
+  PFLEET --&gt; EFVIEW
+  PIDX --&gt; PPLACE
+  PIDX --&gt; PSPEC
+  PCPX --&gt; PPLACE
+  PCPX --&gt; PSPEC
+</pre></div>
+        <figcaption>箱はタブ11個とファイル16個。タブからパネルへの線は「このタブで出る画面」、パネルから下への線は import である。</figcaption>
+      </figure>
+      <p>読みどころ。</p>
+      <ul class="md-list">
+        <li><strong>タブ11個のうち、パネルを持たないのが3個。</strong><code>地図</code>はモード固有の処理がなく、<code>経営</code>・<code>統計</code>はボタンが<code>disabled</code>の空席である。</li>
+        <li><strong>施設タブだけが4パネルに分かれる。</strong>選択状態で一覧・駅グループ・停車場・設備の4画面へ切り替わる。同じ描画先を使うため、署名の先頭にタグを入れて区別している。</li>
+        <li><strong>停車場エディタと設備エディタは二重に使われる。</strong>施設タブが直接出すほか、施設一覧と駅グループの中からも呼ばれる（<code>import</code>4本）。</li>
+        <li><strong>発車前の判定は経路・運行・運用の3つが共有する。</strong>経路の成立条件を1箇所に集めている。</li>
+        <li><strong>地図描画とキー割当はタブに属さない。</strong>地図はどのモードでも描かれ、キー割当は全画面共通である。</li>
+      </ul>
+      <h5 id="components-図の箱とファイルの対応">図の箱とファイルの対応</h5>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">図の箱</th><th scope="col">ファイル</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">駅編集の操作欄</th><td><code>src/ui/stationConstructionPanel.ts</code></td></tr>
+          <tr><th scope="row">側線登録と試験</th><td><code>src/ui/facilityPanel.ts</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><code>側線登録と試験</code>は2つの機能が同居した<strong>検証用のパネル</strong>である。側線を停車場として登録する操作と、仮想の保守車（12 m・1067 mm）を置いて本線へ出て戻る往復試験を動かす操作を持つ。試験は<code>npm run verify:siding-trial</code>と同じものをUIから動かす仕組みで、設定は<a href="../data/yard/facility-trial.yaml"><code>data/yard/facility-trial.yaml</code></a>にある。詳細は<a href="features/siding-facilities.md">側線の停車場登録と保守車の往復試験</a>。</p>
+      <p><strong>この試験は<code>state.yard</code>（操車の試作状態）の上で動く。</strong>つまり操車の機構が建設タブにも出ている。走行中のカメラ追従は地図タブにも分岐があり（<code>appMode === "map"</code>の追従）、1つの試験機能が3つのタブへまたがっている。置き場所の再編は<a href="planning/yard-tab-placement.md">長期課題</a>として後回しにしてある。|路線と系統の編集|<code>src/ui/linePanel.ts</code>||停車順と経路|<code>src/ui/routePanel.ts</code>||時刻の編集|<code>src/ui/schedulePanel.ts</code>||一日の仕事の編集|<code>src/ui/vehicleDutyPanel.ts</code>||入換の操作|<code>src/ui/yardPanel.ts</code>||施設一覧|<code>src/ui/facilityIndexPanel.ts</code>||駅グループの編集|<code>src/ui/stationComplexPanel.ts</code>||停車場エディタ|<code>src/ui/stationPlacePanel.ts</code>||設備エディタ|<code>src/ui/specialFacilityPanel.ts</code>||車両と編成|<code>src/ui/fleetPanel.ts</code>||発車前の判定|<code>src/ui/uiHelpers.ts</code>||車両タブのUI状態|<code>src/ui/fleetView.ts</code>||地図描画|<code>src/ui/renderer.ts</code>||キー割当|<code>src/ui/keybindings.ts</code>|</p>
+      <h5 id="components-上部タブは何をする場所か">上部タブは何をする場所か</h5>
+      <p>図の箱はファイルなので、タブの役割は図から読み取れない。画面側の役割はこの表で引く。</p>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">タブ</th><th scope="col"><code>appMode</code></th><th scope="col">そこで何ができるか</th><th scope="col">作る・変える実体</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">地図</th><td><code>map</code></td><td><strong>見るだけ。</strong>モード固有の操作はない。<code>F1</code>でここへ戻る</td><td>—</td></tr>
+          <tr><th scope="row">建設</th><td><code>construction</code></td><td>線路を敷く、駅を置く、駅の範囲を編集する、側線を停車場として登録して保守車の往復試験をする</td><td><code>Track</code> <code>Station</code> <code>TrackGroup</code></td></tr>
+          <tr><th scope="row">路線・系統</th><td><code>line</code></td><td>路線を作り、その下に運行系統を作る（名前・色・表示順）</td><td><code>Line</code> <code>ServiceSystem</code></td></tr>
+          <tr><th scope="row">経路</th><td><code>route</code></td><td>停車順を決め、走行区間を経路探索で確定する。接線連続性の発車前検査つき</td><td><code>Route</code></td></tr>
+          <tr><th scope="row">運行</th><td><code>schedule</code></td><td>経路に時刻を付ける（着発時刻・運行日）</td><td><code>Operation</code></td></tr>
+          <tr><th scope="row">運用</th><td><code>vehicleDuty</code></td><td>1編成の一日の仕事として運行を並べる</td><td><code>VehicleDuty</code></td></tr>
+          <tr><th scope="row">操車</th><td><code>yard</code></td><td>入換の試作。連結・解結・移動を手で動かす</td><td><code>YardState</code></td></tr>
+          <tr><th scope="row">施設</th><td><code>facility</code></td><td>駅グループ・停車場・特殊設備を一覧から探して編集する</td><td><code>StationComplex</code> <code>Station</code> <code>SpecialFacility</code></td></tr>
+          <tr><th scope="row">車両</th><td><code>vehicle</code></td><td>車両と編成を取得し、編成を組み、駅へ配置し、発車させる</td><td><code>FleetState</code> <code>VehiclePlacement</code> <code>OperationExecution</code></td></tr>
+          <tr><th scope="row">経営</th><td><code>management</code></td><td><strong>未実装。</strong>タブのボタンが<code>disabled</code></td><td>—</td></tr>
+          <tr><th scope="row">統計</th><td><code>statistics</code></td><td><strong>未実装。</strong>タブのボタンが<code>disabled</code></td><td>—</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h5 id="components-なぜタブから役割が感じ取れないのか">なぜタブから役割が感じ取れないのか</h5>
+      <p>タブ名が<code>Line</code>・<code>ServiceSystem</code>→<code>Route</code>→<code>Operation</code>→<code>VehicleDuty</code>という型の階層をそのまま並べているのは意図どおりである。<strong>各階層を直接編集する画面が必要だからで、ここは変えない。</strong>感じ取れない原因は別のところにある。</p>
+      <ol class="md-list">
+        <li><strong>モード固有の説明文がない。</strong>これが一番効いている。道具（線路敷設・駅設置・駅編集・配置）には<code>toolText</code>から「直線は2点、曲線は始点・初期方向・各区間終点を指定します」のような手順が出る。一方タブを選んだときは<code>#mode-label</code>にタブ名が再掲されるだけで、<code>#instruction</code>は全モード共通の「クリックで選択、ドラッグで移動」になる。<strong>タブは名前以外に何も語らない。</strong>道具にある仕組みがモードには無い。</li>
+        <li><strong>工程の順序と前提が画面に出ていない。</strong><code>路線・系統</code>→<code>経路</code>→<code>運行</code>→<code>運用</code>→<code>車両</code>で発車まで届くが、どのタブから始めるか、前のタブが済んでいないと何ができないかは画面に書かれていない。経路の発車前検査のような「今これはできる／できない」の判定は<a href="#components-図の箱とファイルの対応">部品</a>に揃っているので、出す場所がないだけである。</li>
+        <li><strong>11個のうち2個が<code>disabled</code>の空席</strong>（<code>経営</code>・<code>統計</code>）。並びに未実装が混ざると、全体が何の集まりなのかの手がかりを失う。</li>
+        <li><strong>1個は役割がない。</strong><code>地図</code>タブはモード固有の処理を持たず、実質「他のタブを解除した状態」である。</li>
+        <li><strong>パネルの作りが2種類ある。</strong><a href="#components-パネルの2つの契約">契約</a>が違うため、同じタブバーの下でも操作の手触り（即時反映か、メイン経由か）が揃わない。</li>
+      </ol>
+      <p>一番安く効くのは1である。<code>toolText</code>と同じ形で<code>modeText</code>を足し、タブごとに「ここで何をするか」と前提条件を<code>#instruction</code>へ出せばよい。2は各タブへ工程の位置（5工程のうち何番目か）と前提の充足を出す案になる。どちらもUIの設計判断なので、やるなら指示がほしい。</p>
+      <h5 id="components-パネルの2つの契約">パネルの2つの契約</h5>
+      <p>同じ「パネル」でもメインとのつなぎ方が2種類ある。どちらで書くかで、命令の出し方とUI状態の置き場所が変わる。</p>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">契約</th><th scope="col">形</th><th scope="col">UI状態</th><th scope="col">イベント</th><th scope="col">命令</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">HTMLを返す</th><td><code>renderXxxLeftPanel(state, uiState): string</code>をメインが<code>innerHTML</code>へ貼る</td><td>メインが<code>XxxUiState</code>として保持</td><td>メインの委譲で拾う</td><td>メインの<code>dispatch</code></td></tr>
+          <tr><th scope="row">自分で描く</th><td><code>renderXxxPanel(root, state, …, command)</code>がDOMを作る</td><td>パネル内かメイン側の選択状態</td><td>パネルが自分で張る</td><td><code>command</code>コールバックで返す</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>「自分で描く」側は<code>root.dataset.signature</code>で再構築を抑えている。入力途中のフォームを壊さないため。<strong>施設タブの4パネルがこちらなので、施設だけが<code>命令の入口</code>を直接<code>import</code>して命令を組み立てている</strong>（4本）。他のタブはメインの<code>dispatch</code>へ渡す。</p>
+      <h5 id="components-パネルの契約の割り当て">パネルの契約の割り当て</h5>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">契約</th><th scope="col">タブ</th><th scope="col">パネル</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">HTMLを返す</th><td>路線・系統／経路／運行／運用／車両</td><td><code>linePanel</code> <code>routePanel</code> <code>schedulePanel</code> <code>vehicleDutyPanel</code> <code>fleetPanel</code></td></tr>
+          <tr><th scope="row">自分で描く</th><td>建設／操車／施設</td><td><code>stationConstructionPanel</code> <code>facilityPanel</code> <code>yardPanel</code> <code>facilityIndexPanel</code> <code>stationComplexPanel</code> <code>stationPlacePanel</code> <code>specialFacilityPanel</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h5 id="components-どのタブがゲーム規則のどこを呼ぶか">どのタブがゲーム規則のどこを呼ぶか</h5>
+      <p>数字は<code>import</code>文の本数。空欄は依存なし。</p>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">タブ・画面</th><th scope="col">状態の型</th><th scope="col">命令の入口</th><th scope="col">停車場と構内</th><th scope="col">経路とダイヤ</th><th scope="col">運転の実行</th><th scope="col">線形と幾何</th><th scope="col">車両と編成</th><th scope="col">カタログ</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">施設</th><td class="num">4</td><td class="num">4</td><td class="num">2</td><td class="num"></td><td class="num">1</td><td class="num"></td><td class="num"></td><td class="num"></td></tr>
+          <tr><th scope="row">運行計画（路線・経路・運行・運用）</th><td class="num">6</td><td class="num"></td><td class="num"></td><td class="num">7</td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td></tr>
+          <tr><th scope="row">地図描画</th><td class="num">2</td><td class="num"></td><td class="num">1</td><td class="num"></td><td class="num">2</td><td class="num">3</td><td class="num"></td><td class="num">1</td></tr>
+          <tr><th scope="row">車両</th><td class="num">2</td><td class="num"></td><td class="num"></td><td class="num">1</td><td class="num"></td><td class="num"></td><td class="num">1</td><td class="num">2</td></tr>
+          <tr><th scope="row">建設</th><td class="num">2</td><td class="num"></td><td class="num">1</td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td></tr>
+          <tr><th scope="row">操車</th><td class="num">1</td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num">2</td><td class="num"></td><td class="num"></td><td class="num"></td></tr>
+          <tr><th scope="row">発車前の判定（部品）</th><td class="num">2</td><td class="num"></td><td class="num"></td><td class="num">2</td><td class="num"></td><td class="num"></td><td class="num"></td><td class="num"></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>読みどころ。</p>
+      <ul class="md-list">
+        <li><strong>メインが15本すべてのUIファイルを<code>import</code>している。</strong>UI同士は8本だけ。パネルを足すときは必ずメインに触る必要があり、ここが最も衝突する。</li>
+        <li><strong><code>facilityPanel</code>は名前は施設だが建設タブのパネル。</strong>側線の登録と保守車の往復試験だけを持つ。役割・所属の編集は施設タブ側にある。</li>
+        <li><strong>地図描画はもう「命令の入口」を見ていない。</strong>以前は<code>commands.ts</code>に同居していた線形合わせの関数を取るために1本<code>import</code>していた。その関数群は<code>trackBundle.ts</code>へ移した。</li>
+        <li><strong>建設のパネルはほとんど規則を見ていない。</strong>線路敷設の実処理はメインが持っていて、パネルは操作欄だけを作る。例外は側線登録と試験が<code>facilities</code>を1本見ていることだけ。</li>
+        <li>車両タブが<code>カタログ</code>を直接見ている（2本）。車両設計の規格を引くためで、状態は変えない。</li>
+      </ul>
+      <h4 id="components-3.-シミュレーションの内側">3. シミュレーションの内側</h4>
+      <p>9つの群に分かれる。「状態の型」はほぼ全群から参照されるため、矢印は本数の多いものだけ描いている。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+flowchart TB
+  CMD["命令の入口"]
+  SAVE["保存と検証"]
+  PLACE["停車場と構内"]
+  PLAN["経路とダイヤ"]
+  RUN["運転の実行"]
+  GEO["線形と幾何"]
+  FLEET["車両と編成"]
+  CHECK["参照の検査"]
+  TYPE["状態の型"]
+
+  CMD --&gt;|5| PLAN
+  CMD --&gt;|4| PLACE
+  CMD --&gt;|3| RUN
+  CMD --&gt;|3| GEO
+  SAVE --&gt;|3| PLACE
+  SAVE --&gt;|2| TYPE
+  PLACE --&gt;|6| GEO
+  PLACE --&gt;|5| TYPE
+  PLACE --&gt;|4| RUN
+  PLAN --&gt;|13| TYPE
+  RUN --&gt;|6| TYPE
+  RUN --&gt;|5| GEO
+  RUN --&gt;|3| FLEET
+  GEO --&gt;|4| TYPE
+  CHECK --&gt;|1| TYPE
+</pre></div>
+        <figcaption>命令の入口が領域別の群へ振り分ける。状態の型はほぼ全群から参照されるため太い線だけを描いている。</figcaption>
+      </figure>
+      <p>読みどころ。</p>
+      <ul class="md-list">
+        <li><strong>「命令の入口」から4つの群へ散る。</strong><code>commands.ts</code>は受け取った命令を領域別の群へ振り分ける交換台である。</li>
+        <li><strong>「停車場と構内」から「線形と幾何」へ6本。</strong>停車範囲の算出が分岐支障の計算に強く依存している。</li>
+        <li><strong>「保存と検証」が「停車場と構内」を呼ぶ</strong>（3本）。<code>validateMapState</code>が領域ごとの<code>validate*</code>を呼び出す構造。</li>
+        <li><strong>「経路とダイヤ」から「状態の型」へ13本。</strong>8ファイルが型を共有していて、型を変えるとここが一番広く響く。</li>
+        <li>「参照の検査」はゲーム本体では<code>guards</code>1ファイルだけ。削除・短縮の可否判定を担う。<code>inspection</code>は地図生成スクリプトとテストしか使わない。</li>
+      </ul>
+      <h4 id="components-群の中身">群の中身</h4>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">層</th><th scope="col">群</th><th scope="col">パス</th><th scope="col">ファイル</th><th scope="col">数</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">UI</th><td>地図描画</td><td><code>src/ui/</code></td><td><code>renderer</code></td><td class="num">1</td></tr>
+          <tr><th scope="row">UI</th><td>建設</td><td><code>src/ui/</code></td><td><code>stationConstructionPanel</code> <code>facilityPanel</code></td><td class="num">2</td></tr>
+          <tr><th scope="row">UI</th><td>施設</td><td><code>src/ui/</code></td><td><code>facilityIndexPanel</code> <code>stationComplexPanel</code> <code>stationPlacePanel</code> <code>specialFacilityPanel</code></td><td class="num">4</td></tr>
+          <tr><th scope="row">UI</th><td>運行計画</td><td><code>src/ui/</code></td><td><code>linePanel</code> <code>routePanel</code> <code>schedulePanel</code> <code>vehicleDutyPanel</code></td><td class="num">4</td></tr>
+          <tr><th scope="row">UI</th><td>車両</td><td><code>src/ui/</code></td><td><code>fleetPanel</code> <code>fleetView</code></td><td class="num">2</td></tr>
+          <tr><th scope="row">UI</th><td>操車</td><td><code>src/ui/</code></td><td><code>yardPanel</code></td><td class="num">1</td></tr>
+          <tr><th scope="row">UI</th><td>UI共通</td><td><code>src/ui/</code></td><td><code>uiHelpers</code> <code>keybindings</code></td><td class="num">2</td></tr>
+          <tr><th scope="row">シミュレーション</th><td>状態の型</td><td><code>src/simulation/</code></td><td><code>model</code> <code>serviceModel</code></td><td class="num">2</td></tr>
+          <tr><th scope="row">シミュレーション</th><td>命令の入口</td><td><code>src/simulation/</code></td><td><code>commands</code></td><td class="num">1</td></tr>
+          <tr><th scope="row">シミュレーション</th><td>保存と検証</td><td><code>src/simulation/</code></td><td><code>persistence</code></td><td class="num">1</td></tr>
+          <tr><th scope="row">シミュレーション</th><td>停車場と構内</td><td><code>src/simulation/</code></td><td><code>stationPlaces</code> <code>stationStopEditing</code> <code>specialFacilities</code> <code>facilities</code> <code>osmStationPlatforms</code></td><td class="num">5</td></tr>
+          <tr><th scope="row">シミュレーション</th><td>線形と幾何</td><td><code>src/simulation/</code></td><td><code>geometry</code> <code>stabling</code> <code>directedPath</code> <code>trackBundle</code></td><td class="num">4</td></tr>
+          <tr><th scope="row">シミュレーション</th><td>経路とダイヤ</td><td><code>src/simulation/</code></td><td><code>pathfinding</code> <code>routeDomain</code> <code>lineServiceSystem</code> <code>operationSchedule</code> <code>vehicleDuty</code> <code>serviceCommands</code> <code>serviceInspection</code> <code>selectors</code></td><td class="num">8</td></tr>
+          <tr><th scope="row">シミュレーション</th><td>運転の実行</td><td><code>src/simulation/</code></td><td><code>trainRun</code> <code>operations</code> <code>yard</code> <code>yardFleet</code> <code>yardScenario</code></td><td class="num">5</td></tr>
+          <tr><th scope="row">シミュレーション</th><td>車両と編成</td><td><code>src/simulation/</code></td><td><code>fleet</code></td><td class="num">1</td></tr>
+          <tr><th scope="row">シミュレーション</th><td>参照の検査</td><td><code>src/simulation/</code></td><td><code>guards</code></td><td class="num">1</td></tr>
+          <tr><th scope="row">カタログ</th><td>カタログ</td><td><code>src/data/</code></td><td><code>trackCatalog</code> <code>vehicleCatalog</code> <code>formationTemplateCatalog</code> <code>yardConfig</code> <code>stablingConfig</code> <code>facilityTrialConfig</code></td><td class="num">6</td></tr>
+          <tr><th scope="row">（本体外）</th><td>ツール専用</td><td><code>src/simulation/</code></td><td><code>specs</code> <code>inspection</code> <code>stationImportRange</code> <code>stationPartition</code></td><td class="num">4</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>UIの図だけ、群ではなくファイル単位で描いている。対応は<a href="#components-図の箱とファイルの対応">図の箱とファイルの対応</a>にある。</p>
+      <p>単独で大きいファイルと、その規模。</p>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">ファイル</th><th scope="col">何をするか</th><th scope="col">行数</th></tr></thead>
+          <tbody>
+          <tr><th scope="row"><code>src/main.ts</code></th><td>ゲーム状態を1つ持ち、命令を実行して画面を更新する</td><td class="num">3421</td></tr>
+          <tr><th scope="row"><code>src/simulation/commands.ts</code></th><td>命令を受ける唯一の入口。領域別の群へ振り分ける</td><td class="num">1371</td></tr>
+          <tr><th scope="row"><code>src/simulation/persistence.ts</code></th><td>保存・読込と状態の検証。古い保存形式の移行</td><td class="num">1247</td></tr>
+          <tr><th scope="row"><code>src/ui/renderer.ts</code></th><td>状態を読んでCanvasに地図を描く</td><td class="num">657</td></tr>
+          <tr><th scope="row"><code>src/simulation/model.ts</code></th><td>保存される状態の型を定義する。28種</td><td class="num">406</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h5 id="components-ゲーム本体から呼ばれないファイル">ゲーム本体から呼ばれないファイル</h5>
+      <p><code>src</code>配下にあるが、<code>main.ts</code>からの<code>import</code>をたどると到達しない4ファイル。図と本数からは除外している。</p>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">ファイル</th><th scope="col">誰が使うか</th></tr></thead>
+          <tbody>
+          <tr><th scope="row"><code>src/simulation/inspection.ts</code></th><td>地図生成スクリプト5本とテスト3本。地図の半径・未接続端・近接の検査</td></tr>
+          <tr><th scope="row"><code>src/simulation/stationPartition.ts</code></th><td>停車場分割スクリプト2本とテスト1本</td></tr>
+          <tr><th scope="row"><code>src/simulation/stationImportRange.ts</code></th><td>OSM取込スクリプト2本とテスト1本</td></tr>
+          <tr><th scope="row"><code>src/simulation/specs.ts</code></th><td><strong>テスト1本だけ。</strong>ゲームもスクリプトも使わない</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>スクリプト専用のロジックが<code>src/simulation</code>に同居しているため、「シミュレーションの群」を数えるとゲームの実態より大きく見える。<code>data/maps</code>を生成スクリプト専用と書き分けたのと同じ区別が、コード側にはまだない。</p>
+      <h4 id="components-構造の歪み">構造の歪み</h4>
+      <p>図を描くために機械的に数えた結果見つかった、設計の説明と実装が食い違っていた箇所。2026-11-14に一通り直した。</p>
+      <h5 id="components-旧世代（v10期）の運行計画モデルを廃止した">旧世代（v10期）の運行計画モデルを廃止した</h5>
+      <p><code>MapCommand</code>の12命令（<code>servicePattern.*</code>6種・<code>operationRoute.*</code>2種・<code>trainRun.*</code>2種・<code>line.addServicePattern</code>・<code>line.removeServicePattern</code>）と、<code>MapState</code>の別名4つ（<code>operationRoutes</code>・<code>servicePatterns</code>・<code>stopPatterns</code>・<code>trainRuns</code>）を削除した。保存形式はv18。経緯と範囲は<a href="tasks/2026-11-14_remove-legacy-service-generation.md">Task</a>にある。</p>
+      <p><strong>別名は危険だった。</strong>v10→v11移行が別名を削除するため、移行済みのセーブでは<code>undefined</code>になるのに、ゲーム側が別名を権威として読む箇所が6つ残っていた。</p>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">症状</th><th scope="col">原因</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">旧セーブを読んだあと線路や駅を撤去すると、<strong>運行中の列車が全部消えた</strong></th><td>整合性回復が別名を走査し「経路0本」と判定</td></tr>
+          <tr><th scope="row">旧セーブでは<strong>1刻み60秒の上限しか効かず</strong>、予約済み運行の出発時刻を跨ぐ恐れがあった</th><td>時間進行が別名から次の発車時刻を探していた</td></tr>
+          <tr><th scope="row">旧セーブでは<strong>地図の経路破線・経路選択欄・車両タブの経路一覧に経路が出なかった</strong></th><td>3箇所が別名を読んでいた</td></tr>
+          <tr><th scope="row">発車予約の経路名が<strong><code>undefined</code>と表示されていた</strong></th><td>存在しない<code>OperationExecution.routeId</code>を読んでいた</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>型を付ける作業がこの6箇所をあぶり出した。<code>Record&lt;string, any&gt;</code>のままでは、別名を権威にするコードが型の時点で引っかからなかった。</p>
+      <h5 id="components-ほかに直したもの">ほかに直したもの</h5>
+      <ol class="md-list">
+        <li><strong>単一入口の型の穴を埋めた。</strong><code>commands.ts</code>の<code>any</code>は21箇所から0になった（1670行→1371行）。</li>
+        <li><strong><code>trainRun.ts</code>の旧名エイリアスを削除した。</strong><code>as any</code>4本と<code>input: any</code>の2関数はどこからも呼ばれていなかった（420行→351行）。</li>
+        <li><strong>線形合わせの関数群を<a href="../src/simulation/trackBundle.ts"><code>trackBundle.ts</code></a>へ移した。</strong>平行敷設の束の対応付けと座標補正だけを持つモジュールで、地図描画は命令の入口を見なくなった。</li>
+        <li><strong>死蔵していた<code>src/ui/operationPanel.ts</code>（428行）を削除した。</strong>運行タブは<code>schedulePanel</code>が描いている。</li>
+        <li><strong><code>guards.ts</code>の重複した保護ブロック2つを削除</strong>し、<code>assertServicePatternCanBeDeleted</code>を<code>assertServiceSystemCanBeDeleted</code>へ改名した（120行→100行）。</li>
+        <li><strong><code>Route.servicePatternId</code>・<code>Route.directionId</code>を削除した。</strong>どのセーブにも入っておらず、誰も読んでいなかった。</li>
+      </ol>
+      <h5 id="components-残っているもの">残っているもの</h5>
+      <ol class="md-list">
+        <li><strong><code>model.ts</code>は純粋な型モジュールではない。</strong><code>createInitialState</code>が<code>fleet.ts</code>の<code>createInitialFleetState</code>を値として呼ぶため、「状態の型」から「車両と編成」へ実行時の依存が1本ある。</li>
+        <li><strong><code>facilityPanel.ts</code>の名前とタブが一致しない。</strong>施設タブではなく建設タブのパネルである。</li>
+        <li><strong><code>any</code>は<code>persistence.ts</code>に43箇所。</strong>古い保存形式を読む移行処理で、性質上やむを得ない部分が大きい。残りは<code>selectors</code>6・<code>inspection</code>5・<code>serviceInspection</code>3・<code>routePanel</code>2・<code>main</code>2・<code>renderer</code>1。</li>
+        <li><strong>ツール専用の4ファイルが<code>src/simulation</code>に同居している。</strong><a href="#components-ゲーム本体から呼ばれないファイル">ゲーム本体から呼ばれないファイル</a>のとおり。</li>
+      </ol>
+      <h4 id="components-規模の偏り">規模の偏り</h4>
+      <p><strong>メインが3421行で、ゲーム状態と全パネルの配線を一手に持っている。</strong><code>state</code>・<code>camera</code>・<code>appMode</code>と30個近い可変変数、<code>dispatch</code>・<code>updateUi</code>・<code>frame</code>がここにある。AIに「UIを直して」と指示すると、ほぼ必ずこのファイルに入る。最も衝突しやすい場所である。</p>
+      <p><strong><code>model.ts</code>はシミュレーション内の43箇所と、16個のUIのうち15個から参照されている。</strong>型を1つ変えると広く波及する。<a href="tasks/2026-11-14_station-places-ideal-structure.md">保存形式v17の統合</a>で<code>Station</code>を変えたときも、<code>pathfinding</code>・<code>routeDomain</code>・<code>trainRun</code>・<code>operations</code>・<code>guards</code>が<code>stopPoints</code>しか見ていなかったため波及を限定できた。</p>
+      <p><strong>唯一の逆流はカタログ→シミュレーションの1本。</strong><code>src/data/formationTemplateCatalog.ts</code>が<code>fleet.ts</code>の<code>Orientation</code>型だけを参照している。型のみで実行時依存はない。</p>
+      <h4 id="components-AIへ指示を出すときの勘所">AIへ指示を出すときの勘所</h4>
+      <ul class="md-list">
+        <li><strong>範囲は群で切る。</strong>「施設の4ファイルだけ」「経路とダイヤの8ファイルだけ」と言えば衝突しない。層で切るより細かく、ファイル名を並べるより短い。</li>
+        <li><strong>メインは1エージェントに限る。</strong>全タブの配線がここに集まるため、並行させると必ず衝突する。</li>
+        <li><strong>パネルを足すときは契約を先に決める。</strong>HTMLを返す型か、自分で描いて命令を返す型か。混ぜると状態の置き場所が二重になる。</li>
+        <li><strong>「状態の型」を触らせる前に影響範囲を測らせる。</strong>特に「経路とダイヤ」（13本）と「停車場と構内」（5本）へ響く。</li>
+        <li><strong>「保存と検証」は最後に必ず通る。</strong>新しい実体を足したら<code>validateMapState</code>から呼ぶ<code>validate*</code>も足させる。忘れると保存で落ちる。</li>
+        <li><strong>「参照の検査」を忘れさせない。</strong>削除・短縮の可否はここにあり、命令側だけ直すと参照中のものを壊せてしまう。</li>
+      </ul>
+      <h4 id="components-関連">関連</h4>
+      <ul class="md-list">
+        <li><a href="#er">MapStateの実体関係</a> — 状態の型とID参照</li>
+        <li><a href="#classes">モジュールが公開するもの</a> — 各モジュールの関数と型</li>
+        <li><a href="#flows">主要な流れ</a> — 操作・時間進行・保存の順序</li>
+        <li><a href="src/ui.md">ui モジュール</a> / <a href="src/simulation.md">simulation モジュール</a></li>
+      </ul>
+      <p class="source">この節の正本は <a href="src/components.md"><code>docs/src/components.md</code></a>。</p>
+    </section>
+
+    <section id="classes">
+      <h2>図 2</h2>
+      <h3>クラス図：モジュールが公開するもの</h3>
+      <p>運転編成と区間併結は <a href="../src/simulation/operatingFormation.ts">operatingFormation.ts</a>（固定組成）、<a href="../src/simulation/operationParts.ts">operationParts.ts</a>（参照展開）、<a href="../src/simulation/dutyAllocation.ts">dutyAllocation.ts</a>（自動充当）、<a href="../src/simulation/coupledRuntime.ts">coupledRuntime.ts</a>（合流・追従・分割）へ分ける。<a href="features/operating-formations.md">現在仕様</a>。</p>
+      <p>運行計画の保存正本は <code>operations</code> に統合した。<code>operationSchedule</code> が停車予定・時刻・走行区間を扱い、<code>routeDomain</code> は運行の経路部分を編集する補助である。独立した保存経路や時刻リストは持たない。<a href="features/unified-operation.md">現在仕様</a>。</p>
+      <h4 id="classes-接続点の型">接続点の型</h4>
+      <p>接続点は継目と分岐器の判別可能な共用体である。別管理の分岐器実体は持たない。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+classDiagram
+  class TrackJunction {
+    &lt;&lt;union&gt;&gt;
+    id
+    position
+    ports
+    kind
+  }
+  class JointJunction {
+    kind = joint
+  }
+  class TurnoutJunction {
+    kind = turnout
+    typeId
+    throughTrackId
+    divergingTrackId
+    side
+  }
+  class TrackJunctionPort {
+    trackId
+    location
+    distanceM
+  }
+  TrackJunction &lt;|-- JointJunction : 継目
+  TrackJunction &lt;|-- TurnoutJunction : 分岐器
+  TrackJunction "1" *-- "2..*" TrackJunctionPort : 接続口を内包
+</pre></div>
+        <figcaption>接続点の種類は継目または分岐器。接続口を内包し、分岐器の独立した一覧は持たない。</figcaption>
+      </figure>
+      <p>図の枝分かれは型の選択肢を示す。実装は継承クラスではなく <code>kind</code> による共用体である。<a href="features/junctions.md">現在仕様</a>。</p>
+      <p>AIに「どこへ何を足すか」を指示するための単位の一覧。各モジュールが<code>export</code>している関数と型を、2026-11-14時点の<code>src/simulation</code>から機械的に拾った。状態の型そのものは<a href="#er">実体関係図</a>を見る。</p>
+      <p>mermaidの<code>classDiagram</code>はクラス名に<code>.</code>を使えないため、箱の名前は拡張子を外した識別子にしている。<code>&lt;&lt;&gt;&gt;</code>の中が日本語名。</p>
+      <h4 id="classes-操作命令の入口">操作命令の入口</h4>
+      <p>すべての状態変更は<code>executeCommand</code>を通る。UI操作もAI操作も同じ命令を使う。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+classDiagram
+  class commands {
+    &lt;&lt;操作命令の入口 commands.ts 1371行&gt;&gt;
+    +executeCommand(state, command) CommandResult
+    +findTrackGroup(state, trackId)
+    +alignPathsToConnection()
+    +connectionCandidateCount()
+    MapCommand
+    CommandResult
+  }
+  class stationPlaces {
+    &lt;&lt;停車場と駅グループ stationPlaces.ts&gt;&gt;
+    +executeStationPlaceCommand()
+    +createStation(state, input)
+    +usableSpans(state, station)
+    +assertPlaceAllowsStabling()
+    +validateStationPlaces(state)
+    StationPlaceCommand
+  }
+  class stationStopEditing {
+    &lt;&lt;停車範囲の編集 stationStopEditing.ts&gt;&gt;
+    +executeStationSectionEdit()
+    StationSectionEditCommand
+  }
+  class stopPosition {
+    &lt;&lt;停車区間と停止位置 stopPosition.ts&gt;&gt;
+    +findSection(state, sectionId)
+    +resolveStop(state, stop)
+    +resolveRoute(state, route)
+    +validateStopRules(state, section)
+    +resolveStopPosition(state, sectionId, context)
+    +resolveRunRoute(state, route, formationId, operationId)
+  }
+  stationStopEditing --&gt; stopPosition : ルールの検査
+  class specialFacilities {
+    &lt;&lt;特殊施設 specialFacilities.ts&gt;&gt;
+    +executeSpecialFacilityCommand()
+    +validateSpecialFacilities(state)
+    SpecialFacilityCommand
+  }
+  class facilities {
+    &lt;&lt;側線の登録と保守車試験 facilities.ts&gt;&gt;
+    +executeFacilityCommand()
+    +registerFacilityTrack()
+    +prepareFacilityTrial()
+    +getFacilityUsableRanges()
+    +validateFacilityTrial(state)
+    FacilityCommand
+  }
+  class yard {
+    &lt;&lt;入換 yard.ts&gt;&gt;
+    +executeYardCommand()
+    +advanceYard(state, seconds)
+    +yardPoint(state, trackId, m)
+    +trackLength(state, id)
+    +validateYard(state)
+    YardCommand
+  }
+  class serviceCommands {
+    &lt;&lt;路線から運用までの命令 serviceCommands.ts&gt;&gt;
+    ServiceDomainCommand
+  }
+  class fleet {
+    &lt;&lt;車両と編成 fleet.ts&gt;&gt;
+    +executeFleetCommand()
+    +getFormationLengthM()
+    +assertMechanicalConnection()
+    +formationWarnings()
+    FleetCommand
+  }
+
+  commands --&gt; stationPlaces : 停車場と駅グループ
+  commands --&gt; stationStopEditing : 停車範囲の編集
+  commands --&gt; specialFacilities : specialFacility.*
+  commands --&gt; facilities : facility.*
+  commands --&gt; yard : 入換と時間進行
+  commands --&gt; serviceCommands : 路線 経路 運行 運用
+  commands --&gt; fleet : fleet.*
+</pre></div>
+        <figcaption>すべての状態変更は executeCommand を通る。UI操作もAI操作も同じ命令を使う。</figcaption>
+      </figure>
+      <p><code>MapCommand</code>は6つの下位命令の合併に、<code>track.*</code>・<code>station.*</code>・<code>route.*</code>・<code>train.*</code>・<code>simulation.*</code>・<code>map.clear</code>を直接足した形。振り分けは接頭辞と命令名の集合で行う。<code>station.*</code>は建設側と停車場側の両方にあるため、接頭辞だけでは分けられない。</p>
+      <h4 id="classes-規則と計算">規則と計算</h4>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+classDiagram
+  class geometry {
+    &lt;&lt;線形の計算 geometry.ts 432行&gt;&gt;
+    +sampleTrack(track)
+    +analyzeLine(points)
+    +createParallelLines()
+    +findNearestTrackPoint()
+    +recommendedCantMm()
+    +isTangentContinuous()
+  }
+  class stabling {
+    &lt;&lt;留置可能範囲 stabling.ts&gt;&gt;
+    +getUsableStablingSpans()
+    +assertStablingClearOfJunctions()
+  }
+  class directedPath {
+    &lt;&lt;向きのある経路 directedPath.ts&gt;&gt;
+    +findYardPath()
+    +directedTrackTangent()
+    +mergeSpans()
+  }
+  class pathfinding {
+    &lt;&lt;営業経路の探索 pathfinding.ts&gt;&gt;
+    +findPhysicalRouteBetweenStops()
+    +buildOperationRoute()
+  }
+  class guards {
+    &lt;&lt;参照中の削除を拒否 guards.ts&gt;&gt;
+    +assertStationCanBeDeleted()
+    +assertTrackCanBeDeletedOrShortened()
+    +assertLineCanBeDeleted()
+  }
+  class inspection {
+    &lt;&lt;確定前の検査 inspection.ts&gt;&gt;
+    +inspectTrackRadii(state)
+    +inspectOperationRoute()
+    +inspectTrainRun()
+  }
+  class persistence {
+    &lt;&lt;保存と検証 persistence.ts 1247行&gt;&gt;
+    +serializeMapState(state)
+    +parseMapState(json)
+    +validateMapState(value)
+    +createSaveFile()
+    +parseSaveFile()
+  }
+
+  pathfinding --&gt; directedPath
+  pathfinding --&gt; geometry
+  stabling --&gt; geometry
+  persistence --&gt; geometry
+  persistence --&gt; guards
+</pre></div>
+        <figcaption>validateMapState が各領域の validate* を呼ぶ。保存できない状態は作れないという形で不変条件を集約している。</figcaption>
+      </figure>
+      <p><code>persistence.validateMapState</code>が<code>validateVehicleRows</code>・<code>validateStationPlaces</code>・<code>validateSpecialFacilities</code>・<code>validateFacilityTrial</code>・<code>validateYard</code>を呼ぶ。<strong>保存できない状態は作れない</strong>という形で不変条件を集約している。新しい実体を足すなら、ここに検証を1本足すのが定位置。</p>
+      <p>個体・管理編成・物理車両列は<a href="features/stock-rows-and-locomotive-exchange.md">車両列と機関車交換</a>を参照する。<code>stockEditing.executeStockEditing</code>が明示的な再組成、<code>vehicleRows.getVehicleRows/getVehicleLocation</code>が実際の連結列と個体の所在、<code>coupledRuntime.getCurrentRunFormation</code>が合流済みの走行車両列を担当する。<code>shunting.order</code>は<code>yard.move</code>へ渡し、通常運行を生成しない。</p>
+      <h4 id="classes-計画と実行">計画と実行</h4>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+classDiagram
+  class lineServiceSystem {
+    &lt;&lt;路線と系統 lineServiceSystem.ts&gt;&gt;
+    +createLine() +updateLine() +deleteLine()
+    +createServiceSystem() +updateServiceSystem()
+    +validateLine() +validateServiceSystem()
+  }
+  class routeDomain {
+    &lt;&lt;運行経路 routeDomain.ts&gt;&gt;
+    +createRoute() +updateRoute() +deleteRoute()
+    +duplicateReverseRoute()
+    +buildRouteStops() +computeRouteLegs()
+  }
+  class operationSchedule {
+    &lt;&lt;運行とダイヤ operationSchedule.ts 392行&gt;&gt;
+    +createOperation() +updateOperation()
+    +duplicateOperation() +deleteOperation()
+    +assignOperationClassification()
+    +validateOperationStopTimes()
+  }
+  class vehicleDuty {
+    &lt;&lt;車両運用 vehicleDuty.ts&gt;&gt;
+    +createVehicleDuty() +updateVehicleDuty()
+    +assignDutyFormation()
+    +createVehicleDutyExecution()
+    +replaceDutyExecutionFormation()
+    +validateDutyContinuity()
+  }
+  class trainRun {
+    &lt;&lt;運行の予約と実行 trainRun.ts 351行&gt;&gt;
+    +reserveOperationExecution()
+    +startOperationExecution()
+    +tickOperationExecutions(state, seconds)
+    +revalidateOperationExecutionDeparture()
+    +cancelOperationExecution()
+  }
+  class operations {
+    &lt;&lt;列車の移動 operations.ts&gt;&gt;
+    +createOperatingTrain()
+    +advanceOperatingTrains(state, seconds)
+    +findStationRoute()
+  }
+  class serviceInspection {
+    &lt;&lt;着手前の可否判定 serviceInspection.ts 360行&gt;&gt;
+    +inspectRouteCreation()
+    +inspectOperationCreation()
+    +inspectVehicleDutyCreation()
+    +inspectExecutionEligibility()
+  }
+  class selectors {
+    &lt;&lt;読み取り専用の引き当て selectors.ts&gt;&gt;
+    +getOperationsByLine()
+    +getEligibleRoutesForPlacement()
+    +getIneligibleRouteReasons()
+    +getExecutionsByStatus()
+  }
+
+  lineServiceSystem --&gt; routeDomain : 系統が経路を持つ
+  routeDomain --&gt; operationSchedule : 経路に時刻を付ける
+  operationSchedule --&gt; vehicleDuty : 運用が運行を担当
+  vehicleDuty --&gt; trainRun : 日付ごとに実行
+  trainRun --&gt; operations : 列車を動かす
+  serviceInspection --&gt; selectors
+</pre></div>
+        <figcaption>serviceInspection と selectors は状態を変えない。UIが「この操作は今できるか」を出すために使う。</figcaption>
+      </figure>
+      <p><strong><code>serviceInspection</code>と<code>selectors</code>は状態を変えない。</strong>UIが「この操作は今できるか」を出すために使う。新しい拒否条件を足すときは、命令側の<code>throw</code>と<code>serviceInspection</code>の両方に入れないと、ボタンが押せるのに失敗する画面になる。</p>
+      <h4 id="classes-数えた規模">数えた規模</h4>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">モジュール</th><th scope="col">行数</th><th scope="col">公開関数</th><th scope="col">公開型</th></tr></thead>
+          <tbody>
+          <tr><th scope="row"><code>commands.ts</code></th><td class="num">1371</td><td class="num">2</td><td class="num">2</td></tr>
+          <tr><th scope="row"><code>persistence.ts</code></th><td class="num">1247</td><td class="num">7</td><td class="num">3</td></tr>
+          <tr><th scope="row"><code>geometry.ts</code></th><td class="num">432</td><td class="num">18</td><td class="num">4</td></tr>
+          <tr><th scope="row"><code>model.ts</code></th><td class="num">406</td><td class="num">8</td><td class="num">28</td></tr>
+          <tr><th scope="row"><code>trainRun.ts</code></th><td class="num">351</td><td class="num">6</td><td class="num">1</td></tr>
+          <tr><th scope="row"><code>operationSchedule.ts</code></th><td class="num">392</td><td class="num">9</td><td class="num">0</td></tr>
+          <tr><th scope="row"><code>serviceInspection.ts</code></th><td class="num">360</td><td class="num">4</td><td class="num">7</td></tr>
+          <tr><th scope="row"><code>inspection.ts</code></th><td class="num">327</td><td class="num">3</td><td class="num">8</td></tr>
+          <tr><th scope="row"><code>fleet.ts</code></th><td class="num">298</td><td class="num">6</td><td class="num">12</td></tr>
+          <tr><th scope="row"><code>vehicleDuty.ts</code></th><td class="num">294</td><td class="num">9</td><td class="num">0</td></tr>
+          <tr><th scope="row"><code>stationPlaces.ts</code></th><td class="num">275</td><td class="num">13</td><td class="num">3</td></tr>
+          <tr><th scope="row"><code>operations.ts</code>・<code>routeDomain.ts</code></th><td class="num">215</td><td class="num">5・6</td><td class="num">0・1</td></tr>
+          <tr><th scope="row"><code>yard.ts</code></th><td class="num">210</td><td class="num">7</td><td class="num">5</td></tr>
+          <tr><th scope="row"><code>serviceCommands.ts</code></th><td class="num">195</td><td class="num">0</td><td class="num">2</td></tr>
+          <tr><th scope="row"><code>lineServiceSystem.ts</code></th><td class="num">185</td><td class="num">8</td><td class="num">0</td></tr>
+          <tr><th scope="row"><code>selectors.ts</code></th><td class="num">158</td><td class="num">17</td><td class="num">0</td></tr>
+          <tr><th scope="row"><code>facilities.ts</code></th><td class="num">152</td><td class="num">7</td><td class="num">1</td></tr>
+          <tr><th scope="row"><code>pathfinding.ts</code></th><td class="num">142</td><td class="num">2</td><td class="num">1</td></tr>
+          <tr><th scope="row"><code>guards.ts</code></th><td class="num">100</td><td class="num">5</td><td class="num">0</td></tr>
+          <tr><th scope="row"><code>trackBundle.ts</code></th><td class="num">151</td><td class="num">10</td><td class="num">0</td></tr>
+          <tr><th scope="row"><code>stabling.ts</code></th><td class="num">103</td><td class="num">2</td><td class="num">1</td></tr>
+          <tr><th scope="row"><code>directedPath.ts</code></th><td class="num">76</td><td class="num">3</td><td class="num">1</td></tr>
+          <tr><th scope="row"><code>stationStopEditing.ts</code></th><td class="num">73</td><td class="num">1</td><td class="num">1</td></tr>
+          <tr><th scope="row"><code>yardScenario.ts</code></th><td class="num">70</td><td class="num">1</td><td class="num">0</td></tr>
+          <tr><th scope="row"><code>specialFacilities.ts</code></th><td class="num">47</td><td class="num">2</td><td class="num">2</td></tr>
+          <tr><th scope="row"><code>yardFleet.ts</code></th><td class="num">30</td><td class="num">4</td><td class="num">1</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h4 id="classes-UI側の単位">UI側の単位</h4>
+      <p>パネルは「左パネルと右パネルのHTMLを返す関数」と「UI状態の型」の組で揃えている。</p>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">モジュール</th><th scope="col">公開するもの</th></tr></thead>
+          <tbody>
+          <tr><th scope="row"><code>renderer.ts</code></th><td><code>drawMap</code> ・ <code>RenderState</code> ・ <code>collapsedStationComplexes</code></td></tr>
+          <tr><th scope="row"><code>facilityIndexPanel.ts</code></th><td><code>renderFacilityIndexPanel</code> ・ <code>buildFacilityIndexEntries</code> ・ <code>selectFacilityIndexEntries</code> ・ <code>FacilityIndexUiState</code></td></tr>
+          <tr><th scope="row"><code>stationPlacePanel.ts</code></th><td><code>renderStationPlacePanel</code> ・ <code>placeEditorHtml</code> ・ <code>attachPlaceEditorEvents</code> ・ <code>findPlace</code></td></tr>
+          <tr><th scope="row"><code>stationComplexPanel.ts</code></th><td><code>renderStationComplexPanel</code></td></tr>
+          <tr><th scope="row"><code>specialFacilityPanel.ts</code></th><td><code>renderSpecialFacilityPanel</code> ・ <code>specialFacilityEditorHtml</code> ・ <code>attachSpecialFacilityEvents</code></td></tr>
+          <tr><th scope="row"><code>stationConstructionPanel.ts</code></th><td><code>renderStationConstructionPanel</code> ・ <code>StationConstructionActions</code></td></tr>
+          <tr><th scope="row"><code>facilityPanel.ts</code></th><td><code>renderFacilityPanel</code></td></tr>
+          <tr><th scope="row"><code>linePanel</code> / <code>routePanel</code> / <code>schedulePanel</code> / <code>vehicleDutyPanel</code> / <code>operationPanel</code></th><td><code>render*LeftPanel</code> ・ <code>render*RightPanel</code> ・ <code>*UiState</code> ・ <code>createInitial*UiState</code></td></tr>
+          <tr><th scope="row"><code>fleetPanel</code> / <code>fleetView</code></th><td><code>renderFleetLeftPanel</code> ・ <code>renderFleetRightPanel</code> ・ <code>FleetUiState</code></td></tr>
+          <tr><th scope="row"><code>yardPanel.ts</code></th><td><code>renderYardPanel</code> ・ <code>yardSummary</code> ・ <code>YardUiState</code></td></tr>
+          <tr><th scope="row"><code>uiHelpers.ts</code></th><td>12個の事前検査・編集補助（<code>get*PreflightInspection</code>ほか）</td></tr>
+          <tr><th scope="row"><code>keybindings.ts</code></th><td><code>KEY</code> ・ <code>matchesKey</code> ・ <code>shortcutLabel</code> ・ <code>isTextEntryTarget</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>UI状態（どのタブで何を選んでいるか）は<code>main.ts</code>が持ち、パネルは受け取って描くだけ。パネル内に状態を持たせないのが現在の作りである。</p>
+      <h4 id="classes-AIへ指示を出すときの勘所">AIへ指示を出すときの勘所</h4>
+      <ul class="md-list">
+        <li><strong>「新しい実体を足す」指示は4点セットで出す。</strong>型を<code>model.ts</code>へ、命令を専用モジュールへ、検証を<code>persistence.validateMapState</code>から呼ぶ<code>validate*</code>へ、UIをパネルへ。どれか抜けると保存で落ちる。</li>
+        <li><strong>「新しい拒否条件を足す」指示は2点セット。</strong>命令側の<code>throw</code>と<code>serviceInspection</code>側の判定。</li>
+        <li><strong><code>selectors.ts</code>と<code>serviceInspection.ts</code>に副作用を書かせない。</strong>読み取り専用である前提でUIが呼んでいる。</li>
+        <li><strong><code>commands.ts</code>は1671行で振り分けと実装が混ざっている。</strong>ここへ処理を足すよう指示すると肥大する。領域別モジュールへ出させて、<code>commands.ts</code>は振り分けだけにする方向で指示するとよい。</li>
+      </ul>
+      <h4 id="classes-関連">関連</h4>
+      <ul class="md-list">
+        <li><a href="#components">コンポーネント図</a> — 層と依存の向き</li>
+        <li><a href="#er">MapStateの実体関係</a> — 状態の型</li>
+        <li><a href="#flows">主要な流れ</a> — 呼び出しの順序</li>
+      </ul>
+      <p class="source">この節の正本は <a href="src/module-api.md"><code>docs/src/module-api.md</code></a>。</p>
+    </section>
+
+    <section id="er">
+      <h2>図 3</h2>
+      <h3>ER図：保存される実体</h3>
+      <p><code>MapState</code>（保存形式v25）に入る実体と参照関係。型の正本は<a href="../src/simulation/model.ts">model.ts</a>・<a href="../src/simulation/serviceModel.ts">serviceModel.ts</a>・<a href="../src/simulation/fleet.ts">fleet.ts</a>・<a href="../src/simulation/yard.ts">yard.ts</a>で、この図は読む順を助けるための要約である。</p>
+      <p><code>MapState</code>は配列（<code>tracks</code>・<code>stations</code>など）と<code>Record&lt;string, T&gt;</code>（<code>lines</code>・<code>operations</code>など）の両方で実体を保持する。参照はすべてID文字列であり、外部キー制約のような仕組みはない。整合性は<a href="../src/simulation/persistence.ts">persistence.ts</a>の<code>validateMapState</code>と各命令の検査で保つ。</p>
+      <p>図の箱は「日本語名 型名」で併記する。関係線のラベルと属性のコメントもこの呼び方に合わせている。</p>
+      <h4 id="er-名前の対応">名前の対応</h4>
+      <p>日本語名はこの文書とUIで使う呼び方、型名はコード上の識別子、格納先は<code>MapState</code>のどこに入るか。</p>
+      <h5 id="er-地図と停車場">地図と停車場</h5>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">日本語名</th><th scope="col">型名</th><th scope="col">格納先</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">線路</th><td><code>Track</code></td><td><code>tracks</code></td></tr>
+          <tr><th scope="row">線路群（束）</th><td><code>TrackGroup</code></td><td><code>trackGroups</code></td></tr>
+          <tr><th scope="row">接続点</th><td><code>TrackJunction</code></td><td><code>junctions</code></td></tr>
+          <tr><th scope="row">接続口</th><td><code>TrackJunctionPort</code></td><td><code>junctions[].ports</code></td></tr>
+          <tr><th scope="row">継目</th><td><code>JointJunction</code></td><td><code>junctions</code> の <code>kind: joint</code></td></tr>
+          <tr><th scope="row">分岐器</th><td><code>TurnoutJunction</code></td><td><code>junctions</code> の <code>kind: turnout</code></td></tr>
+          <tr><th scope="row">駅グループ</th><td><code>StationComplex</code></td><td><code>stationComplexes</code></td></tr>
+          <tr><th scope="row">停車場</th><td><code>Station</code></td><td><code>stations</code></td></tr>
+          <tr><th scope="row">停車区間</th><td><code>StationSection</code></td><td><code>stations[].sections</code></td></tr>
+          <tr><th scope="row">停止位置ルール</th><td><code>StopPositionRule</code></td><td><code>stations[].sections[].stopRules</code></td></tr>
+          <tr><th scope="row">特殊施設</th><td><code>SpecialFacility</code></td><td><code>specialFacilities</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h5 id="er-運行計画と車両">運行計画と車両</h5>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">日本語名</th><th scope="col">型名</th><th scope="col">格納先</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">路線</th><td><code>Line</code></td><td><code>lines</code></td></tr>
+          <tr><th scope="row">運行系統</th><td><code>ServiceSystem</code></td><td><code>serviceSystems</code></td></tr>
+          <tr><th scope="row">停車予定</th><td><code>OperationStop</code></td><td><code>operations[].stops</code></td></tr>
+          <tr><th scope="row">走行区間</th><td><code>RouteLeg</code></td><td><code>operations[].legs</code></td></tr>
+          <tr><th scope="row">運行</th><td><code>Operation</code></td><td><code>operations</code></td></tr>
+          <tr><th scope="row">運行の部分区間</th><td><code>OperationPart</code></td><td><code>operations[].parts</code>（参照を使う場合）</td></tr>
+          <tr><th scope="row">車両運用</th><td><code>VehicleDuty</code></td><td><code>vehicleDuties</code></td></tr>
+          <tr><th scope="row">運用の担当</th><td><code>VehicleDutyAssignment</code></td><td><code>vehicleDuties[].assignments</code></td></tr>
+          <tr><th scope="row">運用の実施</th><td><code>VehicleDutyExecution</code></td><td><code>vehicleDutyExecutions</code></td></tr>
+          <tr><th scope="row">運行の実施</th><td><code>OperationExecution</code></td><td><code>operationExecutions</code></td></tr>
+          <tr><th scope="row">運行中列車</th><td><code>OperatingTrain</code></td><td><code>operatingTrains</code></td></tr>
+          <tr><th scope="row">事業者形式</th><td><code>OperatorVehicleClass</code></td><td><code>fleet.operatorClasses</code></td></tr>
+          <tr><th scope="row">車両個体</th><td><code>VehicleUnit</code></td><td><code>fleet.vehicleUnits</code></td></tr>
+          <tr><th scope="row">編成</th><td><code>Formation</code></td><td><code>fleet.formations</code></td></tr>
+          <tr><th scope="row">編成内車両</th><td><code>FormationVehicle</code></td><td><code>fleet.formations[].vehicles</code></td></tr>
+          <tr><th scope="row">運転編成（固定・組替可能）</th><td><code>Train</code></td><td><code>fleet.trains</code></td></tr>
+          <tr><th scope="row">運転編成の構成</th><td><code>StockMember</code></td><td><code>fleet.trains[].formations</code></td></tr>
+          <tr><th scope="row">留置配置</th><td><code>VehiclePlacement</code></td><td><code>vehiclePlacements</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h5 id="er-操車（試作）">操車（試作）</h5>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">日本語名</th><th scope="col">型名</th><th scope="col">格納先</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">操車状態</th><td><code>YardState</code></td><td><code>yard</code></td></tr>
+          <tr><th scope="row">操車車両列</th><td><code>YardCut</code></td><td><code>yard.cuts</code></td></tr>
+          <tr><th scope="row">占有区間</th><td><code>YardSpan</code></td><td><code>yard.cuts[].spans</code></td></tr>
+          <tr><th scope="row">入換手順</th><td><code>YardAction</code></td><td><code>yard.plan</code></td></tr>
+          <tr><th scope="row">側線試験</th><td><code>FacilityTrial</code></td><td><code>yard.facilityTrial</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <h4 id="er-地図と停車場-2">地図と停車場</h4>
+      <p>線路・接続点・転てつ器の物理層と、その上に区間として乗る駅グループ・停車場、座標で置く特殊施設。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+erDiagram
+  "線路 Track" ||--o{ "接続口 TrackJunctionPort" : "接続点に口を出す"
+  "接続点 TrackJunction" ||--|{ "接続口 TrackJunctionPort" : "2口以上を持つ"
+  "線路群 TrackGroup" }o--o{ "線路 Track" : "平行敷設の束 trackIds"
+
+  "駅グループ StationComplex" ||--o{ "停車場 Station" : "所属 complexId 任意"
+  "駅グループ StationComplex" ||--o{ "特殊施設 SpecialFacility" : "所属 complexId 任意"
+  "停車場 Station" ||--o{ "停車区間 StationSection" : "停車区間 sections"
+  "停車区間 StationSection" }o--|| "線路 Track" : "trackId"
+
+  "線路 Track" {
+    string id PK
+    TrackKind kind "本線 main or 側線 side"
+    TrackGeometry geometry "直線 straight or 曲線 curve"
+    Point points "線形の点列"
+    TrackSpecification specification "軌間 レール 支持 路盤"
+    TrackEngineering engineering "設計速度 最小半径 カント"
+  }
+  "接続点 TrackJunction" {
+    string id PK
+    Point position "接続位置"
+    string kind "継目 joint または分岐器 turnout"
+    string typeId "分岐器のみ必須。形式"
+    string throughTrackId FK "分岐器のみ。直進側の接続口キー"
+    string divergingTrackId FK "分岐器のみ。分岐側の接続口キー"
+    string side "分岐器のみ。left or right"
+  }
+  "接続口 TrackJunctionPort" {
+    string trackId FK "どの線路の口か"
+    string location "始端 start, 終端 end, 途中 interior"
+    number distanceM "線路始端からの距離"
+  }
+  "線路群 TrackGroup" {
+    string id PK
+    string name "束の名称"
+    string trackIds FK "所属する線路"
+  }
+  "駅グループ StationComplex" {
+    string id PK
+    string name "名前だけを持つ構内のまとまり"
+  }
+  "停車場 Station" {
+    string id PK
+    string name "停車場の名称"
+    StationRole role "役割7種"
+    string complexId FK "所属グループ。グループ外は未設定"
+    Point position "代表点"
+    string unresolvedReason "停車範囲が未確定の理由"
+    string basis "実測 source or 仮区分 layout"
+    string note "注記"
+  }
+  "停車区間 StationSection" {
+    string id PK
+    string trackId FK "対象の線路"
+    number startM "始点の距離"
+    number endM "終点の距離"
+  }
+  "特殊施設 SpecialFacility" {
+    string id PK
+    string name "施設の名称"
+    SpecialFacilityKind kind "転車台 turntable, ハンプ hump, 洗車機 washer"
+    Point position "配置座標"
+    string complexId FK "所属グループ。グループ外も許す"
+  }
+</pre></div>
+        <figcaption>接続点と停車場は地図上の実体。停車区間だけを保存し、止められる範囲は算出する。</figcaption>
+      </figure>
+      <p>読みどころ。</p>
+      <ul class="md-list">
+        <li><strong>停車場はID付き停車区間 <code>sections</code> だけを保存する。</strong>止められる範囲は <code>usableSpans</code> が分岐支障・他停車場との間隔を除いて算出する。算出結果は保存せず、区間IDを振り直さない。</li>
+        <li><strong>駅グループは名前だけ。</strong>所属は子側の<code>complexId</code>が持ち、グループ外の停車場と特殊施設を許す。</li>
+        <li><strong><code>TrackGroup</code>は別系統。</strong>平行敷設の編集用の束で、構内の所属とは無関係。</li>
+        <li><strong>特殊施設は線路区間を持たない。</strong>転車台・ハンプ・洗車機は座標だけで置き、所有や運転動作には関わらない。</li>
+        <li>旅客ホーム（<code>platform</code>）では停車区間の実測ホーム端をそのまま利用可能範囲にする。それ以外の役割は停車区間から利用可能範囲を算出する。</li>
+        <li><strong>接続点は「点」、接続口はその点に集まる線路側の「口」。</strong>どの線路が自分のどこで（始端・終端・途中と始端からの距離）その点に参加しているかを持つ。接続点は2口以上を必ず持つ。</li>
+        <li><strong>接続点の種類が継目または分岐器である。</strong><code>kind</code>で区別し、分岐器だけが形式と直進側・分岐側・左右を持つ。別の分岐器ID・一覧は持たない。</li>
+        <li><strong>接続口は接続点に埋め込む値である。</strong>分岐器の直進側・分岐側は <code>ports[].trackId</code> をキーとして参照する。接続位置を重複保存せず、配列順にも依存しない。</li>
+        <li>詳細は<a href="features/station-complex-areas.md">駅グループ・停車場・特殊施設</a>。</li>
+      </ul>
+      <h4 id="er-運行計画と車両-2">運行計画と車両</h4>
+      <p>最初に全体像を示し、その下に6つの詳細図を置く。同名の箱は同じ型を指し、詳細図の領域外の参照先は属性を省略する。formationIdから編成と運転編成へ2本の線を描く箇所は排他的な参照先を表し、両方へ同時に割り当てる意味ではない。</p>
+      <h5 id="er-全体像">全体像</h5>
+      <p>属性・中間の配列要素・任意参照を省いた概念図である。矢印は関係を読みやすい向きに描き、処理の実行順を意味しない。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+flowchart TB
+  subgraph planning[運行の計画]
+    direction TB
+    Line[路線] &lt;--&gt;|多対多：系統には路線1本以上| Service[運行系統：区間・直通先・サービスのまとまり]
+    Service --&gt;|1対多：運行をまとめる| Operation[運行：停車予定・経路・時刻・運転日]
+    Duty[運用：担当する順番] --&gt;|束ねる| Operation
+  end
+  subgraph execution[当日の実行]
+    Execution[運行の実施：日付ごとの状態] --&gt;|走行状態| Running[運行中列車：現在位置]
+  end
+  subgraph vehicles[車両の構成]
+    Train[運転編成：核・連結順・固定方針] --&gt;|構成| Formation[編成]
+    Formation --&gt;|構成| Unit[車両個体]
+  end
+  Operation --&gt;|日付を指定して実施| Execution
+  Train --&gt;|一体で担当する| Execution
+  Formation -.-&gt;|単独の場合に担当| Execution
+  Operation --&gt;|停車予定から参照| Section[停車区間・停止位置ルール]
+  Section -.-&gt;|方向・運行系統・編成長から位置を解決| Execution
+</pre></div>
+        <figcaption>全体像から計画・当日の実行・車両の構成を読む。下の6図で各領域の属性と参照を確認する。</figcaption>
+      </figure>
+      <p>停車予定は停車区間を参照し、同じ要素に着発時刻を持つ。停止位置は区間のルールから算出し、無指定時は編成中央を区間中央へ合わせる。運行系統は区間・直通先・サービスで運行をまとめ、複数路線をまたげる。種別とは同一視しない。停車／通過は運行の停車予定で指定する。運用には既定編成と日付ごとの差替を指定できるが、この図では省略した。</p>
+      <p>運転編成 Train は編成をまとめた充当単位であり、核の位置と連結順は別である。固定組成は明示解除まで一体で扱い、構成編成へ別々の運行を持たせない。単独編成もそのまま充当できる。運行中列車 OperatingTrain は当日の走行状態である。</p>
+      <h5 id="er-詳細">詳細</h5>
+      <h6 id="er-1.-運行の停車予定・走行区間と停止位置">1. 運行の停車予定・走行区間と停止位置</h6>
+      <p>運行が停車予定と走行区間を別リストで所有する。通常はN地点に対してN−1区間を持つ。参照を使う場合はpartsに自前の停車予定ID列と相手の区間参照を保存し、legsは展開結果だけに持つ。停車場・停車区間・線路・接続点は地図側の参照先である。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+erDiagram
+
+  "運行 Operation" ||--o{ "停車予定 OperationStop" : "停車予定 stops"
+  "運行 Operation" ||--o{ "走行区間 RouteLeg" : "走行区間 legs"
+  "運行 Operation" ||--o{ "運行部分区間 OperationPart" : "parts 参照時のみ"
+  "運行部分区間 OperationPart" }o--o| "運行 Operation" : "coupledの場合の参照先"
+  "運行部分区間 OperationPart" {
+    string kind "自前 own or 併結参照 coupled"
+    string_array stopIds "自前の停車予定ID列"
+    string operationId FK "基準運行"
+    string fromStopId FK "基準運行の合流地点"
+    string toStopId FK "基準運行の分割地点"
+    number couplingOrder "基準0、前方負・後方正"
+    string orientation "編成の相対向き"
+  }
+  "停車予定 OperationStop" }o--|| "停車区間 StationSection" : "sectionId 必須"
+  "停車場 Station" ||--o{ "停車区間 StationSection" : "sections"
+  "線路 Track" ||--o{ "停車区間 StationSection" : "trackId"
+  "走行区間 RouteLeg" }o--o{ "線路 Track" : "通過線路 tracks"
+  "走行区間 RouteLeg" }o--o{ "接続点 TrackJunction" : "通過接続点 junctionIds"
+
+  "運行 Operation" {
+    string id PK
+    string name "運行名"
+    string directionName "下り or 上り など"
+    number lengthM "全長"
+    string status "有効 active or 無効 invalid"
+  }
+
+  "停車予定 OperationStop" {
+    string id PK
+    number sequence "停車順。1始まり"
+    string sectionId FK "停車区間のみを参照"
+    CommercialStopType commercialType "停車 stop or 通過 pass"
+    string arrivalTime "到着時刻"
+    string departureTime "出発時刻"
+    number dayOffset "日跨ぎ"
+    number dwellSeconds "時刻未設定時の停車秒数"
+  }
+
+  "走行区間 RouteLeg" {
+    number fromStopSequence "区間の始発停車順"
+    number toStopSequence "区間の終着停車順"
+    number totalDistanceM "区間距離"
+  }
+  "停車区間 StationSection" ||--o{ "停止位置ルール StopPositionRule" : "stopRules"
+  "停止位置ルール StopPositionRule" }o--o| "運行系統 ServiceSystem" : "serviceSystemId 条件任意"
+  "停止位置ルール StopPositionRule" {
+    string direction "進入方向 forward or reversed"
+    string serviceSystemId FK "運行系統の条件。省略は任意"
+    number carCount "両数の条件。省略は任意"
+    number minLengthM "編成実長の下限。省略は無制限"
+    number maxLengthM "編成実長の上限。省略は無制限"
+    string anchor "先頭 front, 中央 center, 最後尾 rear"
+    number offsetM "区間始端からの基準位置"
+  }
+</pre></div>
+        <figcaption>運行の停車予定→停車区間→停止位置ルールを同じ図に示す。方向・運行系統・両数・実長を条件にし、一致がなければ編成中央を区間中央へ合わせる。</figcaption>
+      </figure>
+      <p><strong>停止位置のルール</strong></p>
+      <p>停車区間に条件付きルールを持たせる。位置は区間始端からの距離と先頭／編成中央／最後尾の基準で指定する。一致がなければ編成中央を区間中央へ合わせる。実際の位置は進入方向と編成長から算出し、停車予定へ保存しない。</p>
+      <p>条件が重なる登録は拒否し、優先順位は持たない。予約時・出発時に編成全体の利用可能範囲への包含を検査する。<a href="features/stop-position-rules.md">操作と仕様</a>。</p>
+      <h6 id="er-2.-路線・系統とダイヤ">2. 路線・系統とダイヤ</h6>
+      <p>路線と運行系統は多対多であり、系統は路線を1本以上持つ。系統1件に複数の運行をまとめる。運行1件の所属先は0〜1系統で、路線直属運行と所属指定は持たない。編集途中は空の系統と未所属運行も許す。着発時刻は各停車予定の属性である。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+erDiagram
+
+  "路線 Line" }|--o{ "運行系統 ServiceSystem" : "lineIds 路線1本以上"
+  "運行系統 ServiceSystem" |o--o{ "運行 Operation" : "serviceSystemId 下書きは未所属可"
+  "運行 Operation" ||--o{ "停車予定 OperationStop" : "停車予定 stops"
+
+  "運行 Operation" {
+    string id PK
+    string name "運行名"
+    string operationNumber "列車番号"
+    string serviceSystemId FK "所属系統。下書きは省略可"
+    ServiceCalendar calendar "運転日の指定"
+    boolean requiresReview "経路変更で見直しが必要"
+  }
+
+  "停車予定 OperationStop" {
+    string sectionId FK "対象の停車区間"
+    string arrivalTime "到着時刻"
+    string departureTime "出発時刻"
+    number dayOffset "日跨ぎ"
+  }
+
+  "路線 Line" {
+    string id PK
+    string name "路線名"
+    string color "表示色"
+    number displayOrder "並び順"
+  }
+
+  "運行系統 ServiceSystem" {
+    string id PK
+    string_array lineIds FK "所属路線。1本以上"
+    string name "系統名"
+  }
+
+</pre></div>
+        <figcaption>路線―系統は多対多、系統―運行は1対多。系統には路線1本以上が必要。下書きとして空の系統と未所属運行を許す。</figcaption>
+      </figure>
+      <h6 id="er-3.-車両運用と担当順">3. 車両運用と担当順</h6>
+      <p>運行を担当順に束ね、日付ごとに単独編成または運転編成を自動充当する。同じ運用の途中では充当を変えない。既定編成は任意の固定指定、当日指定は自動充当結果または手動差替である。formationIdは単独編成・運転編成のいずれか一方を参照する。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+erDiagram
+
+  "車両運用 VehicleDuty" ||--|{ "運用の担当 VehicleDutyAssignment" : "担当順 assignments"
+  "運用の担当 VehicleDutyAssignment" }o--|| "運行 Operation" : "operationId"
+  "車両運用 VehicleDuty" }o--o| "編成 Formation" : "defaultFormationId 単独の場合"
+  "車両運用 VehicleDuty" }o--o| "運転編成 Train" : "defaultFormationId 組成の場合"
+  "運用の実施 VehicleDutyExecution" }o--|| "車両運用 VehicleDuty" : "vehicleDutyId"
+  "運用の実施 VehicleDutyExecution" }o--o| "編成 Formation" : "formationId 単独の場合"
+  "運用の実施 VehicleDutyExecution" }o--o| "運転編成 Train" : "formationId 組成の場合"
+
+  "車両運用 VehicleDuty" {
+    string id PK
+    string name "運用名"
+  }
+
+  "運用の担当 VehicleDutyAssignment" {
+    string operationId FK "担当する運行"
+    number sequence "担当順"
+    number serviceDayOffset "運用日の跨ぎ"
+  }
+
+  "運用の実施 VehicleDutyExecution" {
+    string id PK
+    string serviceDate "運転日 YYYY-MM-DD"
+  }
+
+</pre></div>
+        <figcaption>1運用へ同じ単独編成または運転編成を自動充当する。formationIdは両者のいずれか一方を参照する。</figcaption>
+      </figure>
+      <h6 id="er-4.-当日の実行と走行中列車">4. 当日の実行と走行中列車</h6>
+      <p>ダイヤ上の運行、日付ごとの実施、地図上を動く列車を区別する。運行の実施から使用編成と走行中列車へつながる。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+erDiagram
+
+  "運行の実施 OperationExecution" }o--|| "運行 Operation" : "operationId"
+  "運行の実施 OperationExecution" }o--o| "運用の実施 VehicleDutyExecution" : "vehicleDutyExecutionId"
+  "運行の実施 OperationExecution" }o--o| "編成 Formation" : "formationId 単独の場合"
+  "運行の実施 OperationExecution" }o--o| "運転編成 Train" : "formationId 組成の場合"
+  "運行の実施 OperationExecution" }o--o| "運行中列車 OperatingTrain" : "operatingTrainId"
+  "運行中列車 OperatingTrain" }o--|| "運行 Operation" : "operationId"
+  "運行中列車 OperatingTrain" }o--o| "編成 Formation" : "formationId 単独の場合"
+  "運行中列車 OperatingTrain" }o--o| "運転編成 Train" : "formationId 組成の場合"
+  "運行中列車 OperatingTrain" }o--o| "運行中列車 OperatingTrain" : "coupledToTrainId 共有区間で追従"
+
+  "運行の実施 OperationExecution" {
+    string id PK
+    string serviceDate "運転日 YYYY-MM-DD"
+    OperationExecutionStatus status "計画 予約 運行中 終着 取消 失敗"
+    number scheduledDepartureTimeMs "計画出発時刻"
+    number currentStopSequence "現在の停車順"
+  }
+
+  "運行中列車 OperatingTrain" {
+    string id PK
+    string name "列車名"
+    number speedKph "速度"
+    string state "走行 running, 停車 dwelling, 終着 completed"
+    string coupledToTrainId FK "併結中の基準列車。分割時に解除"
+    number legIndex "走行中の区間"
+    number distanceOnTraversalM "区間内の進行距離"
+  }
+
+</pre></div>
+        <figcaption>ダイヤ上の運行、日付ごとの実施、地図上を動く列車を区別する。運行の実施から使用編成と走行中列車へつながる。</figcaption>
+      </figure>
+      <h6 id="er-5.-車両個体・編成・運転編成">5. 車両個体・編成・運転編成</h6>
+      <p>車両形式から個体、編成、運転編成への構成を表す。核は物理的な先頭を意味しない。coreFormationIdまたはcoreVehicleIdがあるTrainが運転に使える組成で、旧併結計画は有効化するまで充当しない。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+erDiagram
+
+  "事業者形式 OperatorVehicleClass" ||--o{ "車両個体 VehicleUnit" : "形式 operatorClassId"
+  "編成 Formation" ||--|{ "編成内車両 FormationVehicle" : "連結順 vehicles"
+  "編成内車両 FormationVehicle" }o--|| "車両個体 VehicleUnit" : "vehicleId"
+  "運転編成 Train" ||--|{ "運転編成の構成 StockMember" : "併結 formations"
+  "運転編成の構成 StockMember" }o--o| "編成 Formation" : "formationId の場合"
+  "運転編成の構成 StockMember" }o--o| "車両個体 VehicleUnit" : "vehicleId の場合"
+  "運転編成 Train" |o--o| "編成 Formation" : "coreFormationId 核は位置と別"
+  "運転編成 Train" |o--o| "車両個体 VehicleUnit" : "coreVehicleId 核個体の場合"
+
+  "事業者形式 OperatorVehicleClass" {
+    string id PK
+    string operatorId "事業者"
+    string className "形式名"
+    string baseVehicleDesignId "車両設計データのID"
+  }
+
+  "車両個体 VehicleUnit" {
+    string id PK
+    string operatorClassId FK "所属形式"
+    string operatorNumber "車両番号"
+  }
+
+  "編成 Formation" {
+    string id PK
+    string name "編成名"
+    string compositionPolicy "fixed または reconfigurable"
+  }
+
+  "編成内車両 FormationVehicle" {
+    string vehicleId FK "連結する車両個体"
+    Orientation orientation "向き"
+  }
+
+  "運転編成 Train" {
+    string id PK
+    string name "運転編成名"
+    string coreFormationId FK "核となる編成。個体指定と択一"
+    string coreVehicleId FK "核となる車両個体"
+    string couplingPolicy "固定 fixed or 組替可能 reconfigurable"
+    boolean retired "解除後に履歴だけ保持"
+  }
+
+  "運転編成の構成 StockMember" {
+    string kind "formation または vehicle"
+    string formationId FK "管理編成を使う場合"
+    string vehicleId FK "未所属個体を使う場合"
+    Orientation orientation "向き"
+  }
+
+</pre></div>
+        <figcaption>運転編成は核と物理的な連結順を分ける。固定4＋6は一体で配置・充当し、構成編成へ別の運行を持たせない。</figcaption>
+      </figure>
+      <h6 id="er-6.-車両列・留置配置・操車指示">6. 車両列・留置配置・操車指示</h6>
+      <p>停止中の単独編成または運転編成を、どの停車場のどの線路位置へ置くかを表す。formationIdは管理編成・運転組成・未所属の車両個体のうち必ず一つだけを指す。固定組成の構成編成は別々に配置しない。運行計画や当日の実施とは別の配置状態である。</p>
+      <figure>
+        <div class="plate"><pre class="mermaid">
+erDiagram
+
+  "車両列 VehicleRow" ||--|{ "列内車両 FormationVehicle" : "実際の連結順"
+  "列内車両 FormationVehicle" }o--|| "車両個体 VehicleUnit" : "vehicleId"
+  "留置配置 VehiclePlacement" ||--|| "車両列 VehicleRow" : "個体列を導出"
+  "運行中列車 OperatingTrain" ||--o| "車両列 VehicleRow" : "実際に合流済みの列を導出"
+  "操車車両列 YardCut" ||--|| "車両列 VehicleRow" : "vehiclesを保存"
+  "操車指示 YardAction" }o--|| "操車車両列 YardCut" : "対象cutId"
+  "操車車両列 YardCut" ||--|{ "占有区間 YardSpan" : "spans"
+  "占有区間 YardSpan" }o--|| "線路 Track" : "trackId"
+  "留置配置 VehiclePlacement" }o--o| "車両個体 VehicleUnit" : "formationId 個体の場合"
+  "留置配置 VehiclePlacement" }o--o| "編成 Formation" : "formationId 単独の場合"
+  "留置配置 VehiclePlacement" }o--o| "運転編成 Train" : "formationId 組成の場合"
+  "留置配置 VehiclePlacement" }o--|| "停車場 Station" : "stationId"
+  "留置配置 VehiclePlacement" }o--|| "線路 Track" : "trackId"
+
+  "留置配置 VehiclePlacement" {
+    string id PK
+    number centerDistanceM "編成中心の距離"
+    number occupiedStartDistanceM "占有の始点"
+    number occupiedEndDistanceM "占有の終点"
+    string orientation "順方向 forward or 逆方向 reversed"
+  }
+
+</pre></div>
+        <figcaption>実際に連結された車両列は管理編成と独立する。留置・走行・操車から個体列を読み、操車指示は通常運行と分ける。</figcaption>
+      </figure>
+      <p>車両列は実際の連結順を読む共通ビューであり、独立した二重の台帳ではない。操車中だけはYardCut.vehiclesにその順を保存する。YardCut.idとFormation.idは独立している。解結・連結で管理編成の所属を変更せず、明示的な再組成だけが所属を更新する。操車指示は通常運行を生成しない。</p>
+      <p>機関車交換では客車側の運行Pを全区間に置き、L1はPのA→B、L2はB→C、L3はC→Dを参照する。運行は合計4件で、運用の担当単位は各運行1件のままである。</p>
+      <p><a href="features/stock-rows-and-locomotive-exchange.md">車両列と機関車交換の仕様</a>。</p>
+      <p><a href="features/operating-formations.md">自動充当・区間参照と固定組成の仕様</a>。</p>
+      <h4 id="er-実データでの件数">実データでの件数</h4>
+      <p>東上線の<code>osm-tobu-tojo-areas</code>での件数（2026-11-14にセーブを整理する前の測定値）。再取込後に測り直す。</p>
+      <div class="scroll-x">
+        <table class="md">
+          <thead><tr><th scope="col">対象</th><th scope="col">件数</th></tr></thead>
+          <tbody>
+          <tr><th scope="row">駅グループ</th><td class="num">12</td></tr>
+          <tr><th scope="row">停車場</th><td class="num">71</td></tr>
+          <tr><th scope="row">特殊施設</th><td class="num">0</td></tr>
+          <tr><th scope="row">線路</th><td class="num">266</td></tr>
+          <tr><th scope="row">転てつ器</th><td class="num">379</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>停車場71の内訳は旅客ホーム46・留置線12・引上げ線2・保守用側線1・検修・作業線10。うち24がいずれかの駅グループに所属し、47はグループ外である。特殊施設は生成設定に無いため0件。</p>
+      <h4 id="er-図に出ていないもの">図に出ていないもの</h4>
+      <ul class="md-list">
+        <li><code>MapState</code>の<code>next*Id</code>カウンタ群。ID発行の採番で、実体ではない。</li>
+        <li>旧世代（v10期）の別名（<code>operationRoutes</code>・<code>servicePatterns</code>・<code>stopPatterns</code>・<code>trainRuns</code>）。<strong>v18で廃止した。</strong>v22では経路も運行へ統合し、正本は<code>operations</code>・<code>serviceSystems</code>・<code>operationExecutions</code>で、読み込み時に別名と採番を落とす。経緯は<a href="tasks/2026-11-14_remove-legacy-service-generation.md">旧世代の廃止</a>。</li>
+        <li><code>data/</code>配下のデータ定義（軌間・レール形式・転てつ器型・車両設計）。保存には含まれず、IDで参照する。<a href="../data/README.md">データ定義の入口</a>。</li>
+        <li><code>SimulationClock</code>・<code>Camera</code>・<code>Viewport</code>。実体間の関係を持たない。</li>
+        <li>v16まであった通路（<code>StationPassage</code>）。v17で廃止し、移行時に割り当てを捨てる。経緯は<a href="designs/special-facilities-without-passages.md">通路の廃止と特殊施設の追加</a>。</li>
+      </ul>
+      <p class="source">この節の正本は <a href="src/data-model.md"><code>docs/src/data-model.md</code></a>。</p>
+    </section>
+
+    <section id="flows">
+      <h2>図 4</h2>
+      <h3>シーケンス図：主要な流れ</h3>
+      <p>停止位置は<a href="features/stop-position-rules.md">停車区間のルール</a>から編成・種別・進入方向ごとに解決する。予約時と出発時に検査し、運行が所有する計画経路を変えずに実行用の経路端点へ反映する。</p>
+      <p>「どこに割り込めば効くか」を見るための図。2026-11-14時点の<code>main.ts</code>・<code>commands.ts</code>・<code>persistence.ts</code>の実装に合わせている。</p>
+      <h4 id="flows-1.-操作（UIでもAIでも同じ道）">1. 操作（UIでもAIでも同じ道）</h4>
+      <figure>
+        <div class="plate plate--tall"><pre class="mermaid">
+sequenceDiagram
+  autonumber
+  actor U as 利用者
+  participant P as パネル&lt;br&gt;src/ui の各panel
+  participant M as main.ts&lt;br&gt;dispatch
+  participant C as commands.ts&lt;br&gt;executeCommand
+  participant D as 領域別モジュール&lt;br&gt;stationPlaces ・ yard ほか
+  participant R as renderer.ts&lt;br&gt;drawMap
+
+  U-&gt;&gt;P: ボタン・選択欄を操作
+  P-&gt;&gt;M: MapCommand を渡す
+  M-&gt;&gt;C: executeCommand(state, command)
+  C-&gt;&gt;C: structuredClone(state) で複製
+  Note over C: 全体ロックの確認&lt;br&gt;車両配置中・運転中・試験車ありなら拒否
+  C-&gt;&gt;D: 命令の種類で振り分け
+  D-&gt;&gt;D: 不変条件の検査
+  alt 検査に通る
+    D--&gt;&gt;C: 複製を書き換えて結果文を返す
+    C--&gt;&gt;M: CommandResult{state, message}
+    M-&gt;&gt;M: state を差し替え
+    M-&gt;&gt;M: showMessage ・ updateUi
+    M-&gt;&gt;P: パネルを再構築&lt;br&gt;dataset.signature で抑制
+    M-&gt;&gt;R: 次フレームで drawMap
+  else 検査で拒否
+    D--&gt;&gt;M: throw Error
+    M-&gt;&gt;M: 元の state を保ち&lt;br&gt;エラー表示して updateUi
+  end
+</pre></div>
+        <figcaption>executeCommand は最初に structuredClone で複製し、成功時だけ差し替える。途中で例外が出ても元の状態が壊れない。</figcaption>
+      </figure>
+      <p><strong>要点。</strong></p>
+      <ul class="md-list">
+        <li><code>executeCommand</code>は最初に<code>structuredClone</code>で状態を複製し、成功時だけ<code>main.ts</code>が差し替える。<strong>途中で例外が出ても元の状態が壊れない。</strong>部分的に書き換わった状態は残らない。</li>
+        <li>失敗時も<code>updateUi</code>を呼ぶ。拒否された値が選択欄に残らないようにするため。</li>
+        <li>パネルは<code>dataset.signature</code>に前回の入力素材をJSONで入れて比較し、同じなら再構築しない。<strong>入力途中のテキストや選択が消えないようにしている。</strong></li>
+        <li>UI操作とAI操作の違いは<code>MapCommand</code>を誰が作るかだけで、通る道は同じ。</li>
+      </ul>
+      <h4 id="flows-2.-時間進行">2. 時間進行</h4>
+      <figure>
+        <div class="plate plate--tall"><pre class="mermaid">
+sequenceDiagram
+  autonumber
+  participant B as ブラウザ
+  participant F as main.ts&lt;br&gt;frame
+  participant C as commands.ts&lt;br&gt;simulation.tick
+  participant Y as yard.ts&lt;br&gt;advanceYard
+  participant O as operations.ts&lt;br&gt;advanceOperatingTrains
+  participant T as trainRun.ts&lt;br&gt;tickOperationExecutions
+
+  B-&gt;&gt;F: requestAnimationFrame
+  F-&gt;&gt;F: 経過秒を積む&lt;br&gt;一時停止中は積まない
+  alt 積算が0.1秒以上
+    F-&gt;&gt;C: simulation.tick&lt;br&gt;elapsedSeconds に速度倍率を掛ける
+    loop 目標時刻まで刻む
+      Note over C: 1刻みは最大60秒&lt;br&gt;予約済み運行の出発時刻があればそこで切る
+      C-&gt;&gt;Y: advanceYard(state, stepSeconds)
+      C-&gt;&gt;O: advanceOperatingTrains(state, stepSeconds)
+      C-&gt;&gt;T: tickOperationExecutions(state, stepSeconds)
+    end
+    C--&gt;&gt;F: 進めた状態
+    F-&gt;&gt;F: updateClockUi
+  end
+  F-&gt;&gt;F: 追従カメラの更新
+  F-&gt;&gt;B: drawMap して次フレームを予約
+</pre></div>
+        <figcaption>1刻みの上限は60秒。予約済み運行の出発時刻を跨がないため、1800倍速でも出発判定を飛ばさない。</figcaption>
+      </figure>
+      <p><strong>要点。</strong></p>
+      <ul class="md-list">
+        <li>時間進行も<code>MapCommand</code>（<code>simulation.tick</code>）である。描画ループが直接状態を書き換えてはいない。</li>
+        <li><strong>1刻みの上限は60秒。</strong>それより細かく切る理由は、予約済み運行の出発時刻を跨がないようにするため。1800倍速でも出発判定を飛ばさない。</li>
+        <li>刻みごとに入換・列車移動・運行実行の3つを進める。新しい時間依存の処理を足すなら、この3つと同じ位置に足す。</li>
+        <li>描画は毎フレーム、UI再構築は<code>dispatch</code>のときだけ。<strong>時間が進んでもパネルは作り直さない。</strong></li>
+      </ul>
+      <h4 id="flows-3.-保存と読込">3. 保存と読込</h4>
+      <figure>
+        <div class="plate plate--tall"><pre class="mermaid">
+sequenceDiagram
+  autonumber
+  actor U as 利用者
+  participant M as main.ts&lt;br&gt;セーブ管理
+  participant PE as persistence.ts
+  participant LS as localStorage
+  participant DEV as vite.config.ts&lt;br&gt;/api/server-saves
+  participant FS as saves/ のJSON
+
+  rect rgb(242, 244, 244)
+    Note over U,FS: 保存
+    U-&gt;&gt;M: 名前を付けて保存
+    M-&gt;&gt;PE: createSaveFile ・ serializeSaveFile
+    PE-&gt;&gt;PE: validateMapState&lt;br&gt;不正なら保存しない
+    PE--&gt;&gt;M: JSON文字列
+    M-&gt;&gt;LS: ブラウザ内に書く
+    M-&gt;&gt;DEV: POST /api/server-saves&lt;br&gt;saveId と expectedRevision を添える
+    DEV-&gt;&gt;DEV: 改訂番号を照合
+    alt 改訂が一致
+      DEV-&gt;&gt;FS: ファイルへ書く
+      DEV--&gt;&gt;M: 新しい改訂番号
+    else 他が更新済み
+      DEV--&gt;&gt;M: 409
+      M-&gt;&gt;U: AIまたは別クライアントが更新と表示
+    end
+  end
+
+  rect rgb(242, 244, 244)
+    Note over U,FS: 読込
+    U-&gt;&gt;M: ロード
+    M-&gt;&gt;DEV: GET /api/server-saves
+    DEV-&gt;&gt;FS: 一覧と本体を読む
+    DEV--&gt;&gt;M: JSON
+    M-&gt;&gt;PE: parseSaveFile ・ parseMapState
+    PE-&gt;&gt;PE: 古い版なら順に移行&lt;br&gt;v8 から v25 まで
+    PE-&gt;&gt;PE: validateMapState
+    PE--&gt;&gt;M: MapState
+    M-&gt;&gt;M: 状態を差し替えて updateUi
+  end
+</pre></div>
+        <figcaption>保存の前にも読込の後にも validateMapState が走る。壊れた状態はファイルにならず、壊れたファイルは状態にならない。</figcaption>
+      </figure>
+      <p><strong>要点。</strong></p>
+      <ul class="md-list">
+        <li><strong>保存の前にも読込の後にも<code>validateMapState</code>が走る。</strong>壊れた状態はファイルにならず、壊れたファイルは状態にならない。</li>
+        <li>移行は版を1つずつ上げる連鎖になっている。v8のセーブもv15までの既存移行を通ってから最新の移行に入る。新しい版を足すときは連鎖の末尾に1段足す。</li>
+        <li>サーバー同期は<code>expectedRevision</code>で競合を検出する。<strong>AIが<code>saves/</code>を書き換えている間に画面から保存すると409になる。</strong>これは意図した拒否で、黙って上書きしない。</li>
+        <li>ブラウザ内の<code>localStorage</code>とサーバーの<code>saves/</code>は別の置き場で、同期は明示操作のときだけ行う。</li>
+      </ul>
+      <h4 id="flows-4.-画面モードと左右パネルの切替">4. 画面モードと左右パネルの切替</h4>
+      <figure>
+        <div class="plate plate--tall"><pre class="mermaid">
+sequenceDiagram
+  autonumber
+  actor U as 利用者
+  participant M as main.ts&lt;br&gt;updateUi
+  participant L as 左パネル
+  participant RP as 右パネル
+
+  U-&gt;&gt;M: 上部タブを押す&lt;br&gt;appMode を変える
+  M-&gt;&gt;M: 全パネルを hidden にする
+  alt appMode が facility
+    alt 駅グループを選択中
+      M-&gt;&gt;L: renderStationComplexPanel&lt;br&gt;構内編集
+    else 停車場を選択中
+      M-&gt;&gt;L: renderStationPlacePanel&lt;br&gt;停車場の編集
+    else どちらも未選択
+      M-&gt;&gt;L: renderFacilityIndexPanel&lt;br&gt;施設一覧
+    end
+    M-&gt;&gt;RP: 選択対象の詳細を表示
+  else appMode が line route schedule vehicleDuty vehicle yard
+    M-&gt;&gt;L: 対応する render*LeftPanel
+    M-&gt;&gt;RP: 対応する render*RightPanel
+  else appMode が construction または map
+    M-&gt;&gt;L: 建設ツール
+    M-&gt;&gt;RP: 地図状態と選択情報
+  end
+  M-&gt;&gt;M: drawMap へ渡す RenderState を組む&lt;br&gt;appMode で色面の表示を切り替える
+</pre></div>
+        <figcaption>左パネルの切替条件は appMode だけではない。施設タブは選択状態で3画面に分かれる。</figcaption>
+      </figure>
+      <p><strong>要点。</strong></p>
+      <ul class="md-list">
+        <li><code>appMode</code>は11種（<code>map</code> <code>construction</code> <code>line</code> <code>route</code> <code>schedule</code> <code>vehicleDuty</code> <code>yard</code> <code>facility</code> <code>vehicle</code> <code>management</code> <code>statistics</code>）。うち<code>management</code>と<code>statistics</code>は未実装でタブが無効。</li>
+        <li><strong>左パネルの切替条件は<code>appMode</code>だけではない。</strong>施設タブは選択状態で3画面に分かれる。同じ描画先に別のパネルを出すため、<code>dataset.signature</code>の先頭にタグを入れて区別している。</li>
+        <li>地図の色面（停車場の範囲表示）は施設タブのときだけ描く。<code>RenderState</code>のフラグで切っている。</li>
+      </ul>
+      <h4 id="flows-AIへ指示を出すときの勘所">AIへ指示を出すときの勘所</h4>
+      <ul class="md-list">
+        <li><strong>状態を変える処理は必ず<code>MapCommand</code>にさせる。</strong><code>main.ts</code>から直接<code>state</code>を書き換える実装を許すと、検査と保存の整合が崩れる。時間進行すら命令になっているのが現在の基準。</li>
+        <li><strong>新しい時間依存の挙動は<code>simulation.tick</code>の刻みの中へ。</strong><code>frame</code>の中に書かせると一時停止と速度倍率が効かない。</li>
+        <li><strong>拒否の実装位置は「命令の中」。</strong>UI側で押せないようにするだけでは、AI操作やセーブ読込を通り抜ける。</li>
+        <li><strong>UI再構築は<code>dispatch</code>の後だけという前提を崩させない。</strong>毎フレーム再構築すると入力中の値が消える。</li>
+        <li><strong>保存形式を触る指示には移行の連鎖とセーブ全件読込の確認を必ず含める。</strong>片方だけだと既存セーブが開けなくなる。</li>
+      </ul>
+      <h4 id="flows-関連">関連</h4>
+      <ul class="md-list">
+        <li><a href="#components">コンポーネント図</a> — 層と依存の向き</li>
+        <li><a href="#classes">クラス図</a> — モジュールが公開する関数と型</li>
+        <li><a href="#er">MapStateの実体関係</a> — 状態の型とID参照</li>
+        <li><a href="controls.md">操作とキーボード割当</a></li>
+      </ul>
+      <p class="source">この節の正本は <a href="src/flows.md"><code>docs/src/flows.md</code></a>。</p>
+    </section>
+  </main>
+
+  <footer>
+    このファイルは <code>npm run generate:architecture-page</code> で <code>docs/src/components.md</code>・<code>module-api.md</code>・<code>data-model.md</code>・<code>flows.md</code>
+    から生成する。直接編集しても次の生成で消える。直すときは各markdownを直す。
+    描画にはmermaidをCDNから読み込むため、開くときは通信が必要である。
+  </footer>
+</div>
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  // 図は常に白紙の上に描くため、テーマは既定のまま固定する。
+  mermaid.initialize({ startOnLoad: true, theme: "default", securityLevel: "strict", fontFamily: "inherit" });
+</script>
+</body>
+</html>

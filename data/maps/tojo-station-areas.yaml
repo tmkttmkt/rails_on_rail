@@ -2,7 +2,7 @@ formatVersion: 1
 source: saves/osm-tobu-tojo-depots.json
 output: saves/osm-tobu-tojo-areas.json
 # 旅客ホームはグループへ入れず、独立した駅として保持する。通常運行の設備と車庫・検修・保守の
-# 設備を同じグループへ混ぜない。1グループは1種類の設備とその分岐接続通路だけを持つ。
+# 設備を同じグループへ混ぜない。残余の接続線に用途は割り当てない。
 complexes:
   - { id: complex-shimoitabashi, name: 下板橋留置線, station: 下板橋, facilities: [{ name: 下板橋留置線, role: stabling }] }
   - { id: complex-kamiitabashi, name: 上板橋引上げ線, station: 上板橋, facilities: [{ name: 上板橋引上げ線, role: headshunt }] }
@@ -16,14 +16,11 @@ complexes:
 kawagoe:
   station: 川越市
   # 川越市も運行用の待機・引上げと、保守用側線、旧工場側の車庫・作業線を別グループへ分ける。
-  # 残余の分岐区間は、北側を保守側、南側を旧工場側へ所属させる。
   groups:
     - { id: complex-kawagoeshi-sidings, name: 川越市駅構内側線, areas: [station-west, south-shunt] }
-    - { id: complex-kawagoeshi-service, name: 川越市北側保守用側線, areas: [north-service], residual: north }
-    - { id: complex-kawagoeshi-works, name: 川越市旧工場側構内, areas: [old-west, old-east], residual: south }
+    - { id: complex-kawagoeshi-service, name: 川越市北側保守用側線, areas: [north-service] }
+    - { id: complex-kawagoeshi-works, name: 川越市旧工場側構内, areas: [old-west, old-east] }
   replaceFacilities: [川越市構内側線（OSM・経路未確認）]
-  mainlineMarginM: 350
-  scopeTracks: [135, 136, 137, 138, 139, 140, 141, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 261, 292, 294]
   areas:
     - { id: north-service, name: 北側保守用側線（仮区分）, role: maintenance, tracks: [292], safeOnly: true }
     - id: station-west

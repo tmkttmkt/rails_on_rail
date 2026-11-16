@@ -2,12 +2,13 @@ import fs from "node:fs";
 import { executeCommand } from "../src/simulation/commands";
 import { parseSaveFile, createSaveFile, serializeSaveFile } from "../src/simulation/persistence";
 import { facilityTrialAtHome } from "../src/simulation/facilities";
+import { requireSave } from "./_requireSave";
 const input = "saves/osm-tobu-tojo-depots.json";
-let state = parseSaveFile(fs.readFileSync(input, "utf8")).state;
-const original = JSON.stringify([state.tracks, state.junctions, state.turnouts]);
+let state = requireSave(input).state;
+const original = JSON.stringify([state.tracks, state.junctions]);
 const station = state.stations.find((s) => s.name === "上福岡留置線")!;
 if (!station) throw new Error("上福岡留置線がない");
-state = executeCommand(state, { type: "facility.setUse", stationId: station.id, use: "maintenance" }).state;
+state = executeCommand(state, { type: "station.setRole", stationId: station.id, role: "maintenance" }).state;
 state = executeCommand(state, { type: "facility.prepareTrial", stationId: station.id }).state;
 const trial = state.yard!.facilityTrial!;
 const startingFleet = JSON.stringify(state.fleet);
@@ -23,7 +24,7 @@ for (; ticks < 500; ticks++) {
 }
 if (!enteredMainline || !resumedFromSave || !facilityTrialAtHome(state) || ticks >= 500 || state.yard!.automatic) throw new Error("本線往復試験が完走しなかった");
 if (JSON.stringify(state.fleet) !== startingFleet) throw new Error("往復後のfleet・車両順が変わった");
-if (JSON.stringify([state.tracks, state.junctions, state.turnouts]) !== original) throw new Error("元の線路・接続が変わった");
+if (JSON.stringify([state.tracks, state.junctions]) !== original) throw new Error("元の線路・接続が変わった");
 parseSaveFile(serializeSaveFile(createSaveFile("完了検証", state)));
 fs.writeFileSync("saves/osm-tojo-siding-trial.report", JSON.stringify({ input, station: station.name, trial, simulatedSeconds: (ticks + 1) * 2, enteredMainline, resumedFromSave, returnedHome: true, fleetUnchanged: true, geometryUnchanged: true }, null, 2));
 console.log(fs.readFileSync("saves/osm-tojo-siding-trial.report", "utf8"));

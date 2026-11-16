@@ -1,8 +1,9 @@
+import { getResolvedRoute } from "./stopPosition";
+import { requireAssignableFormation } from "./fleet";
 import type { MapState } from "./model";
 import {
   getAbsoluteTimeSeconds,
   type Operation,
-  type Route,
   type VehicleDuty,
   type VehicleDutyAssignment,
   type VehicleDutyExecution,
@@ -11,7 +12,7 @@ import {
 export function validateDutyContinuity(
   assignments: VehicleDutyAssignment[],
   operations: Record<string, Operation>,
-  routes: Record<string, Route>
+  state?: MapState
 ): void {
   if (!assignments || !Array.isArray(assignments) || assignments.length === 0) {
     throw new Error("ERR_INVALID_DUTY: 運用には1つ以上の運行割り当てが必要です");
@@ -30,12 +31,8 @@ export function validateDutyContinuity(
     if (!op) {
       throw new Error(`ERR_OPERATION_NOT_FOUND: 運行 (${sorted[i].operationId}) が存在しません`);
     }
-    if (!op.routeId) {
+    if ((state ? getResolvedRoute(state, op.id)!.stops : op.stops).length < 2) {
       throw new Error(`ERR_OPERATION_INCOMPLETE: 運行「${op.name}」には経路が設定されていません`);
-    }
-    const route = routes[op.routeId];
-    if (!route) {
-      throw new Error(`ERR_ROUTE_NOT_FOUND: 運行の参照経路 (${op.routeId}) が存在しません`);
     }
   }
 
@@ -47,27 +44,27 @@ export function validateDutyContinuity(
     const curOp = operations[curAssign.operationId];
     const nextOp = operations[nextAssign.operationId];
 
-    const curRoute = routes[curOp.routeId!];
-    const nextRoute = routes[nextOp.routeId!];
+    const curRoute = state ? getResolvedRoute(state, curOp.id)! : curOp;
+    const nextRoute = state ? getResolvedRoute(state, nextOp.id)! : nextOp;
 
     const curLastStop = curRoute.stops.at(-1)!;
     const nextFirstStop = nextRoute.stops[0];
 
     // Same Station & Same Track Continuity Check
-    if (curLastStop.stationId !== nextFirstStop.stationId) {
+    if (curLastStop.sectionId !== nextFirstStop.sectionId) {
       throw new Error(
-        `ERR_DUTY_LOCATION_DISCONTINUITY: 前運行「${curOp.name}」の終着駅 (${curLastStop.stationId}) と次運行「${nextOp.name}」の始発駅 (${nextFirstStop.stationId}) が一致しません`
+        `ERR_DUTY_LOCATION_DISCONTINUITY: 前運行「${curOp.name}」の終着駅 (${curLastStop.sectionId}) と次運行「${nextOp.name}」の始発駅 (${nextFirstStop.sectionId}) が一致しません`
       );
     }
-    if (curLastStop.trackId !== nextFirstStop.trackId) {
+    if (curLastStop.sectionId !== nextFirstStop.sectionId) {
       throw new Error(
-        `ERR_DUTY_LOCATION_DISCONTINUITY: 前運行「${curOp.name}」の終着番線・線路 (${curLastStop.trackId}) と次運行「${nextOp.name}」の始発番線・線路 (${nextFirstStop.trackId}) が一致しません`
+        `ERR_DUTY_LOCATION_DISCONTINUITY: 前運行「${curOp.name}」の終着番線・線路 (${curLastStop.sectionId}) と次運行「${nextOp.name}」の始発番線・線路 (${nextFirstStop.sectionId}) が一致しません`
       );
     }
 
     // Time ordering check across serviceDayOffset and stopTime dayOffsets
-    const curLastStopTime = curOp.stopTimes.find((st) => st.routeStopId === curLastStop.id) || curOp.stopTimes.at(-1);
-    const nextFirstStopTime = nextOp.stopTimes.find((st) => st.routeStopId === nextFirstStop.id) || nextOp.stopTimes[0];
+    const curLastStopTime = curLastStop;
+    const nextFirstStopTime = nextFirstStop;
 
     if (curLastStopTime && nextFirstStopTime) {
       const curEndSec =
@@ -99,10 +96,10 @@ export function createVehicleDuty(
   const name = payload.name.trim();
   if (!name) throw new Error("運用名を入力してください");
 
-  validateDutyContinuity(payload.assignments, state.operations, state.routes);
+  validateDutyContinuity(payload.assignments, state.operations, state);
 
   if (payload.defaultFormationId) {
-    const formation = state.fleet.formations.find((f) => f.id === payload.defaultFormationId);
+    const formation = requireAssignableFormation(state.fleet, payload.defaultFormationId);
     if (!formation) {
       throw new Error(`ERR_FORMATION_NOT_FOUND: 指定された編成 (${payload.defaultFormationId}) が存在しません`);
     }
@@ -146,13 +143,13 @@ export function updateVehicleDuty(
   }
 
   if (payload.assignments !== undefined) {
-    validateDutyContinuity(payload.assignments, state.operations, state.routes);
+    validateDutyContinuity(payload.assignments, state.operations, state);
     duty.assignments = structuredClone(payload.assignments);
   }
 
   if (payload.defaultFormationId !== undefined) {
     if (payload.defaultFormationId) {
-      const formation = state.fleet.formations.find((f) => f.id === payload.defaultFormationId);
+      const formation = requireAssignableFormation(state.fleet, payload.defaultFormationId);
       if (!formation) {
         throw new Error(`ERR_FORMATION_NOT_FOUND: 指定された編成 (${payload.defaultFormationId}) が存在しません`);
       }
@@ -183,7 +180,7 @@ export function deleteVehicleDuty(state: MapState, dutyId: string): { state: Map
 }
 
 export function assignDutyFormation(state: MapState, dutyId: string, formationId?: string): { state: MapState; vehicleDuty: VehicleDuty } {
-  return updateVehicleDuty(state, { id: dutyId, defaultFormationId: formationId });
+  return updateVehicleDuty(state, { id: dutyId, defaultFormationId: formationId ?? "" });
 }
 
 export function createVehicleDutyExecution(
@@ -202,7 +199,7 @@ export function createVehicleDutyExecution(
   }
 
   if (payload.formationId) {
-    const formation = state.fleet.formations.find((f) => f.id === payload.formationId);
+    const formation = requireAssignableFormation(state.fleet, payload.formationId);
     if (!formation) {
       throw new Error(`ERR_FORMATION_NOT_FOUND: 差し替え指定された編成 (${payload.formationId}) が存在しません`);
     }
@@ -237,7 +234,7 @@ export function replaceDutyExecutionFormation(
 
   if (exec) {
     if (formationId) {
-      const formation = state.fleet.formations.find((f) => f.id === formationId);
+      const formation = requireAssignableFormation(state.fleet, formationId);
       if (!formation) throw new Error(`ERR_FORMATION_NOT_FOUND: 指定された編成 (${formationId}) が存在しません`);
     }
     exec.formationId = formationId;

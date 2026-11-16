@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { executeCommand } from "../src/simulation/commands";
 import { createInitialState } from "../src/simulation/model";
 import { parseMapState, serializeMapState, validateMapState } from "../src/simulation/persistence";
+import { toLegacyStationShape } from "./legacyStationShape";
 
 describe("P5: 保存形式 v11 および v10 からの移行テスト", () => {
   it("v11 MapStateをJSONで往復保存・復元できる", () => {
@@ -22,7 +23,7 @@ describe("P5: 保存形式 v11 および v10 からの移行テスト", () => {
 
     const json = serializeMapState(state);
     const restored = parseMapState(json);
-    expect(restored.version).toBe(15);
+    expect(restored.version).toBe(25);
     expect(restored).toEqual(state);
   });
 
@@ -157,8 +158,8 @@ describe("P5: 保存形式 v11 および v10 からの移行テスト", () => {
               sequence: 1,
               stationId: "station-1",
               trackId: "track-1",
-              stopPointId: "station-1-sp-1",
-              stopPointIndex: 0,
+              sectionId: "station-1-sp-1",
+              sectionIndex: 0,
               distanceM: 50,
               commercialType: "stop",
               dwellSeconds: 5,
@@ -168,8 +169,8 @@ describe("P5: 保存形式 v11 および v10 からの移行テスト", () => {
               sequence: 2,
               stationId: "station-2",
               trackId: "track-2",
-              stopPointId: "station-2-sp-1",
-              stopPointIndex: 0,
+              sectionId: "station-2-sp-1",
+              sectionIndex: 0,
               distanceM: 50,
               commercialType: "stop",
               dwellSeconds: 5,
@@ -251,26 +252,24 @@ describe("P5: 保存形式 v11 および v10 からの移行テスト", () => {
     };
 
     const migrated = parseMapState(JSON.stringify(v10Data));
-    expect(migrated.version).toBe(15);
+    expect(migrated.version).toBe(25);
     expect(migrated.lines["line-1"]).toBeDefined();
     expect(migrated.lines["line-1"].name).toBe("東海道線");
 
     // ServiceSystems migrated
     expect(migrated.serviceSystems["sp-1"]).toBeDefined();
-    expect(migrated.serviceSystems["sp-1"].lineId).toBe("line-1");
+    expect(migrated.serviceSystems["sp-1"].lineIds).toEqual(["line-1"]);
     expect(migrated.serviceSystems["sp-1"].name).toBe("快速アクティー");
 
     // Routes migrated without lineSections
-    expect(migrated.routes["route-1"]).toBeDefined();
-    expect(migrated.routes["route-1"].stops).toHaveLength(2);
-    expect((migrated.routes["route-1"] as unknown as Record<string, unknown>).lineSections).toBeUndefined();
+    expect(migrated.operations["op-1"]).toBeDefined();
+    expect(migrated.operations["op-1"].stops).toHaveLength(2);
+    expect((migrated.operations["op-1"] as unknown as Record<string, unknown>).lineSections).toBeUndefined();
 
     // Operations migrated with lineAssignments
     expect(migrated.operations["op-1"]).toBeDefined();
-    expect(migrated.operations["op-1"].routeId).toBe("route-1");
-    expect(migrated.operations["op-1"].lineAssignments).toEqual([
-      { lineId: "line-1", serviceSystemId: "sp-1" },
-    ]);
+    expect(migrated.operations["op-1"].stops).toHaveLength(2);
+    expect(migrated.operations["op-1"].serviceSystemId).toBe("sp-1");
 
     // VehicleDuties migrated
     expect(migrated.vehicleDuties["duty-1"]).toBeDefined();
@@ -337,7 +336,7 @@ describe("P5: 保存形式 v11 および v10 からの移行テスト", () => {
         ],
       },
     }).state;
-    const routeId = Object.keys(state.routes)[0];
+    const routeId = Object.keys(state.operations)[0];
     state = executeCommand(state, {
       type: "operation.create",
       payload: {
@@ -345,8 +344,8 @@ describe("P5: 保存形式 v11 および v10 からの移行テスト", () => {
         routeId,
         calendar: { weekdays: [1, 2, 3, 4, 5] },
         stopTimes: [
-          { routeStopId: state.routes[routeId].stops[0].id, departureTime: "08:00:00", dayOffset: 0 },
-          { routeStopId: state.routes[routeId].stops[1].id, arrivalTime: "08:10:00", dayOffset: 0 },
+          { routeStopId: state.operations[routeId].stops[0].id, departureTime: "08:00:00", dayOffset: 0 },
+          { routeStopId: state.operations[routeId].stops[1].id, arrivalTime: "08:10:00", dayOffset: 0 },
         ],
       },
     }).state;
@@ -355,6 +354,7 @@ describe("P5: 保存形式 v11 および v10 からの移行テスト", () => {
     // Simulate legacy v11 raw JSON with route.lineSections
     const rawState = JSON.parse(JSON.stringify(state));
     rawState.version = 11;
+    toLegacyStationShape(rawState);
     delete rawState.turnouts;
     delete rawState.nextTurnoutId;
     rawState.routes[routeId].lineSections = [
@@ -363,11 +363,9 @@ describe("P5: 保存形式 v11 および v10 からの移行テスト", () => {
     delete rawState.operations[opId].lineAssignments;
 
     const normalized = parseMapState(JSON.stringify(rawState));
-    expect(normalized.version).toBe(15);
-    expect((normalized.routes[routeId] as unknown as Record<string, unknown>).lineSections).toBeUndefined();
-    expect(normalized.operations[opId].lineAssignments).toEqual([
-      { lineId, serviceSystemId: sysId },
-    ]);
+    expect(normalized.version).toBe(25);
+    expect((normalized.operations[routeId] as unknown as Record<string, unknown>).lineSections).toBeUndefined();
+    expect(normalized.operations[opId].serviceSystemId).toBe(sysId);
     validateMapState(normalized);
   });
 });

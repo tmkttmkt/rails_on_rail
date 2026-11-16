@@ -101,8 +101,8 @@ run({
   },
 });
 
-const down = state.routes["route-aoba-kaihin-down"];
-const up = Object.values(state.routes).find((route) => route.name === "海浜・青葉直通 上り");
+const down = state.operations["route-aoba-kaihin-down"];
+const up = Object.values(state.operations).find((route) => route.name === "海浜・青葉直通 上り");
 if (!down || !up) throw new Error("経路を生成できませんでした");
 
 run({
@@ -219,7 +219,7 @@ console.log(JSON.stringify({
   stations: state.stations.length,
   lines: Object.keys(state.lines).length,
   serviceSystems: Object.keys(state.serviceSystems).length,
-  routes: Object.keys(state.routes).length,
+  routes: Object.keys(state.operations).length,
   operations: Object.keys(state.operations).length,
   vehicleDuties: Object.keys(state.vehicleDuties).length,
   formations: state.fleet.formations.length,

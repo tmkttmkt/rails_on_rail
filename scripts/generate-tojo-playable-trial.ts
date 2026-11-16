@@ -1,3 +1,4 @@
+import { resolveRoute } from "../src/simulation/stopPosition";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
 import { parse } from "yaml";
@@ -6,27 +7,28 @@ import { getFormationLengthM } from "../src/simulation/fleet";
 import { createSaveFile, parseSaveFile, serializeSaveFile } from "../src/simulation/persistence";
 import { findYardPath } from "../src/simulation/yard";
 import type { Station } from "../src/simulation/model";
+import { requireSave } from "./_requireSave";
 
 const config = parse(fs.readFileSync("data/maps/tojo-trial.yaml", "utf8")) as {
   name: string; input: string; output: string; formationTemplateId: string; description: string; stations: string[];
 };
 if (config.input === config.output) throw new Error("入力と出力は分離する");
+let state = requireSave(config.input).state;
 const raw = fs.readFileSync(config.input, "utf8");
-let state = parseSaveFile(raw).state;
-const geometryBefore = JSON.stringify([state.tracks, state.junctions, state.turnouts, state.stations]);
+const geometryBefore = JSON.stringify([state.tracks, state.junctions, state.stations]);
 state = executeCommand(state, { type: "fleet.formation-template.acquire", templateId: config.formationTemplateId, name: "東上線・仮設定の短編成" }).state;
 const formation = state.fleet.formations.at(-1)!;
 const lengthM = getFormationLengthM(state.fleet, formation).lengthM;
-const mid = (p: Station["stopPoints"][number]) => (p.startDistanceM + p.endDistanceM) / 2;
+const mid = (p: Station["sections"][number]) => (p.startM + p.endM) / 2;
 const stations = config.stations.map((name) => {
-  const matches = state.stations.filter((s) => s.kind === "station" && s.name.replaceAll("ケ", "ヶ") === name.replaceAll("ケ", "ヶ"));
+  const matches = state.stations.filter((s) => s.role === "platform" && s.name.replaceAll("ケ", "ヶ") === name.replaceAll("ケ", "ヶ"));
   if (matches.length !== 1) throw new Error(`駅を一意に特定できない: ${name}`);
   return matches[0];
 });
 // Separate platform-length fit from the stricter overnight-placement check.
 const placementWarnings: { station: string; trackId: string; reason: string }[] = [];
-const placements = stations.map((station) => ({ station, stops: station.stopPoints.filter((p) => {
-  if (p.endDistanceM - p.startDistanceM < lengthM) return false;
+const placements = stations.map((station) => ({ station, stops: station.sections.filter((p) => {
+  if (p.endM - p.startM < lengthM) return false;
   try {
     executeCommand(state, { type: "fleet.formation.place", formationId: formation.id, stationId: station.id, trackId: p.trackId, distanceM: mid(p) });
     return true;
@@ -63,18 +65,18 @@ for (const [direction, ordered] of [["下り", placements], ["上り", [...place
     id: direction === "下り" ? "tojo-trial-down" : "tojo-trial-up",
     name: `東上線・仮設定 ${direction}`, directionName: direction,
     stops: ordered.map(({ station }, index) => {
-      const point = station.stopPoints.find((p) => p.id === pointIds[index])!;
-      return { stationId: station.id, trackId: point.trackId, stopPointId: point.id, dwellSeconds: 30 };
+      const point = station.sections.find((p) => p.id === pointIds[index])!;
+      return { stationId: station.id, trackId: point.trackId, sectionId: point.id, dwellSeconds: 30 };
     }),
   } }).state;
   console.log(`${direction}: ${ordered.length}駅 / ${Math.round(best.totalM)}m`);
 }
 // Place the initial train at the first stop. No public timetable is bundled.
-const route = state.routes["tojo-trial-down"];
+const route = resolveRoute(state, state.operations["tojo-trial-down"]);
 state = executeCommand(state, { type: "fleet.formation.place", formationId: formation.id, stationId: route.stops[0].stationId,
   trackId: route.stops[0].trackId, distanceM: route.stops[0].distanceM, orientation: chains[0].edges[0].startDirection > 0 ? "forward" : "reversed" }).state;
 state.clock.paused = true;
-for (const route of [state.routes["tojo-trial-down"], state.routes["tojo-trial-up"]]) for (const leg of route.legs) {
+for (const route of [resolveRoute(state, state.operations["tojo-trial-down"]), resolveRoute(state, state.operations["tojo-trial-up"])]) for (const leg of route.legs) {
   const from = route.stops[leg.fromStopSequence - 1], to = route.stops[leg.toStopSequence - 1];
   const first = leg.tracks[0], last = leg.tracks.at(-1)!;
   const startM = first.direction === "forward" ? first.startDistanceM : first.endDistanceM;
@@ -86,10 +88,10 @@ for (const route of [state.routes["tojo-trial-down"], state.routes["tojo-trial-u
     toM: track.direction === "forward" ? track.endDistanceM : track.startDistanceM }));
   if (JSON.stringify(directed) !== JSON.stringify(actual)) throw new Error("保存する営業経路が有向探索の結果と一致しない");
 }
-if (geometryBefore !== JSON.stringify([state.tracks, state.junctions, state.turnouts, state.stations])) throw new Error("元の設備が変化した");
+if (geometryBefore !== JSON.stringify([state.tracks, state.junctions, state.stations])) throw new Error("元の設備が変化した");
 const serialized = serializeSaveFile(createSaveFile(config.name, state));
 const restored = parseSaveFile(serialized).state;
-if (JSON.stringify(restored.routes) !== JSON.stringify(state.routes) || JSON.stringify(restored.vehiclePlacements) !== JSON.stringify(state.vehiclePlacements)) throw new Error("保存再開で経路・配置が変化した");
+if (JSON.stringify(restored.operations) !== JSON.stringify(state.operations) || JSON.stringify(restored.vehiclePlacements) !== JSON.stringify(state.vehiclePlacements)) throw new Error("保存再開で経路・配置が変化した");
 if (fs.readFileSync(config.input, "utf8") !== raw) throw new Error("元ファイルが変化した");
 fs.writeFileSync(config.output, serialized);
 const report = { input: config.input, output: config.output, inputSha256: createHash("sha256").update(raw).digest("hex"),

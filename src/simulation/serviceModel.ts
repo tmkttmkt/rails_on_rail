@@ -10,7 +10,10 @@ export interface Line {
 
 export interface ServiceSystem {
   id: string;
-  lineId: string;
+  lineIds: string[];
+  /** Only generated when importing old simultaneous classifications. */
+  legacyConditionSystemIds?: string[];
+  legacyMembershipKey?: string;
   name: string;
   shortName?: string;
   color?: string; // If undefined, derived display color falls back to parent Line color
@@ -22,17 +25,20 @@ export interface ServiceSystem {
 
 export type CommercialStopType = "stop" | "pass";
 
-export interface RouteStop {
+export interface OperationStop {
   id: string;
   sequence: number; // 1-indexed, sequential
-  stationId: string;
-  trackId: string;
-  stopPointId?: string;
-  stopPointIndex?: number;
-  distanceM: number;
+  /** 停車区間の参照。停車場が番線ごとに持つ区間のID。 */
+  sectionId: string;
   commercialType: CommercialStopType;
   dwellSeconds?: number;
+  arrivalTime?: string;
+  departureTime?: string;
+  dayOffset?: number;
 }
+
+/** Geometry helpers use this view; it is not a separately stored entity. */
+export type RouteStop = OperationStop;
 
 export interface RouteTraversalTrack {
   trackId: string;
@@ -58,6 +64,7 @@ export interface RouteTraversalLeg {
 
 export type RouteLeg = RouteTraversalLeg;
 
+/** Legacy command/save input only; no longer stored in Operation. */
 export interface OperationLineAssignment {
   lineId: string;
   serviceSystemId?: string;
@@ -72,12 +79,24 @@ export interface Route {
   totalDistanceM?: number;
   lengthM?: number;
   status?: "active" | "invalid";
-  stationIds?: string[];
-  servicePatternId?: string;
-  directionId?: string;
   createdAtGameTimeMs?: number;
   updatedAtGameTimeMs?: number;
+  couplings?: ResolvedCoupling[];
 }
+
+export interface ResolvedCoupling {
+  operationId: string;
+  startIndex: number;
+  endIndex: number;
+  leaderStartIndex: number;
+  leaderEndIndex: number;
+  couplingOrder: number;
+  orientation: "forward" | "reversed";
+}
+
+export type OperationPart =
+  | { kind: "own"; stopIds: string[] }
+  | { kind: "coupled"; operationId: string; fromStopId: string; toStopId: string; couplingOrder: number; orientation: "forward" | "reversed" };
 
 export interface ServiceCalendar {
   startDate?: string; // "YYYY-MM-DD"
@@ -94,15 +113,13 @@ export interface OperationStopTime {
   dayOffset: number;      // 0 or positive integer, supports multi-day (>= 0)
 }
 
-export interface Operation {
+export interface Operation extends Route {
   id: string;
   name: string;
   operationNumber?: string;
-  /** Undefined while the operation is saved as an unusable planning draft. */
-  routeId?: string;
+  parts?: OperationPart[];
   calendar: ServiceCalendar;
-  stopTimes: OperationStopTime[];
-  lineAssignments?: OperationLineAssignment[];
+  serviceSystemId?: string;
   description?: string;
   requiresReview?: boolean; // Set true when route stop topology changes
   createdAtGameTimeMs?: number;
@@ -164,7 +181,7 @@ export interface OperationExecution {
 
 /**
  * Derives the display color for a service system.
- * If system.color is not defined, inherits from parent line.
+ * If system.color is not defined, uses the display context line color.
  */
 export function getServiceSystemDisplayColor(system?: ServiceSystem, parentLine?: Line): string {
   return system?.color || parentLine?.color || "#E65A00";
@@ -186,9 +203,16 @@ export function parseTimeToSeconds(timeStr: string): number {
 /**
  * Calculates absolute seconds from duty start considering dayOffset.
  */
-export function getAbsoluteTimeSeconds(timeStr: string | undefined, dayOffset: number): number {
+export function getAbsoluteTimeSeconds(timeStr: string | undefined, dayOffset: number = 0): number {
   if (!timeStr) return 0;
   return Math.max(0, dayOffset) * 86400 + parseTimeToSeconds(timeStr);
+}
+
+/** Timed stops derive dwell duration; untimed drafts retain an optional fallback. */
+export function getStopDwellSeconds(stop: RouteStop | undefined, fallback = 5): number {
+  if (!stop || stop.commercialType === "pass") return 0;
+  if (stop.arrivalTime && stop.departureTime) return Math.max(0, parseTimeToSeconds(stop.departureTime) - parseTimeToSeconds(stop.arrivalTime));
+  return stop.dwellSeconds ?? fallback;
 }
 
 /**

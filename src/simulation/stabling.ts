@@ -1,11 +1,8 @@
-import { parse } from "yaml";
-import stablingYaml from "../../data/track/stabling.yaml?raw";
+import { stablingConfig } from "../data/stablingConfig";
 import { closestPointOnSegment, sampleTrack } from "./geometry";
 import type { MapState, Point, Track } from "./model";
 
-const settings = parse(stablingYaml) as { minimumTrackCenterSeparationM: number };
-const clearanceM = settings.minimumTrackCenterSeparationM;
-if (!Number.isFinite(clearanceM) || clearanceM <= 0) throw new Error("留置の必要線路間隔が不正です");
+const clearanceM = stablingConfig.minimumTrackCenterSeparationM;
 
 function cross(a: Point, b: Point, c: Point): number {
   return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);

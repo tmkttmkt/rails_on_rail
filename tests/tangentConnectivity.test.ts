@@ -145,7 +145,7 @@ describe("Tangent-valid railway connectivity", () => {
 
     // Manually inject a malformed 90-degree junction
     const malformedJunction = {
-      id: "junction-malformed-90",
+      id: "junction-malformed-90", kind: "joint" as const,
       position: { x: 50, y: 0 },
       ports: [
         { trackId: state.tracks[0].id, location: "interior" as const, distanceM: 50 },
@@ -203,7 +203,7 @@ describe("Tangent-valid railway connectivity", () => {
 
     // Inject malformed 90-degree junction
     state.junctions.push({
-      id: "junction-bad",
+      id: "junction-bad", kind: "joint",
       position: { x: 50, y: 0 },
       ports: [
         { trackId: state.tracks[0].id, location: "interior", distanceM: 50 },

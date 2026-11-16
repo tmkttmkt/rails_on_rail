@@ -128,20 +128,23 @@ export function renderLineRightPanel(
     return `
       <div class="panel-section">
         <p class="eyebrow">${isEdit ? "系統編集" : `新規系統追加 (${selectedLine.name})`}</p>
+        <fieldset style="margin-bottom:12px;"><legend>所属路線（1本以上）</legend>
+          ${Object.values(state.lines).map(line => `<label style="display:block"><input type="checkbox" class="sys-line-checkbox" value="${line.id}" ${(editingSys?.lineIds ?? [selectedLine.id]).includes(line.id) ? 'checked' : ''}>${line.name}</label>`).join('')}
+        </fieldset>
         <div class="form-group" style="margin-bottom: 8px;">
           <label style="font-size: 11px;">系統名 <span style="color: #ef4444;">*</span></label>
-          <input id="sys-name-input" data-testid="sys-name-input" type="text" value="${editingSys?.name || ""}" placeholder="例: 快速" style="width: 100%; margin-top: 4px;" />
+          <input id="sys-name-input" data-testid="sys-name-input" type="text" value="${editingSys?.name || ""}" placeholder="例: 副都心線直通" style="width: 100%; margin-top: 4px;" />
         </div>
         <div class="form-group" style="margin-bottom: 8px;">
           <label style="font-size: 11px;">略称 (Short Name)</label>
-          <input id="sys-shortname-input" data-testid="sys-shortname-input" type="text" value="${editingSys?.shortName || ""}" placeholder="例: 快" style="width: 100%; margin-top: 4px;" />
+          <input id="sys-shortname-input" data-testid="sys-shortname-input" type="text" value="${editingSys?.shortName || ""}" placeholder="例: 地下鉄直通" style="width: 100%; margin-top: 4px;" />
         </div>
         <div class="form-group" style="margin-bottom: 8px;">
-          <label style="font-size: 11px;">独自カラー (未指定時は親路線色「${selectedLine.color}」)</label>
+          <label style="font-size: 11px;">独自カラー (未指定時は表示中の路線色「${selectedLine.color}」)</label>
           <div style="display: flex; gap: 6px; align-items: center; margin-top: 4px;">
             <input id="sys-color-input" data-testid="sys-color-input" type="color" value="${editingSys?.color || selectedLine.color}" style="height: 32px; flex: 1;" />
             <label style="font-size: 11px; display: inline-flex; align-items: center; gap: 4px;">
-              <input id="sys-color-inherit-checkbox" type="checkbox" ${!editingSys?.color ? "checked" : ""} /> 親路線色を使用
+              <input id="sys-color-inherit-checkbox" type="checkbox" ${!editingSys?.color ? "checked" : ""} /> 路線色を使用
             </label>
           </div>
         </div>
@@ -164,33 +167,6 @@ export function renderLineRightPanel(
   // 3. Line Detail & Systems & Assigned Operations
   const systems = getServiceSystemsByLine(state, selectedLine.id);
   const allOps = getOperations(state);
-  const directLineOps = Object.values(state.operations || {}).filter((op) =>
-    op.lineAssignments?.some((a) => a.lineId === selectedLine.id && !a.serviceSystemId)
-  );
-
-  // Unassigned or assignable operations options
-  const unassignedToThisLineOps = allOps.filter(
-    (op) => !op.lineAssignments?.some((a) => a.lineId === selectedLine.id)
-  );
-  const assignOptionsHtml = unassignedToThisLineOps
-    .map((op) => `<option value="${op.id}">${op.name}${op.operationNumber ? ` (${op.operationNumber})` : ""}</option>`)
-    .join("");
-
-  const directOpsListHtml = directLineOps
-    .map((op) => {
-      const route = op.routeId ? state.routes[op.routeId] : undefined;
-      return `
-        <div class="card" style="margin-bottom: 4px; padding: 6px 8px; font-size: 11px; display: flex; justify-content: space-between; align-items: center;">
-          <div>
-            <strong>${op.name}</strong> ${op.operationNumber ? `<small style="color: #9ca3af;">(${op.operationNumber})</small>` : ""}
-            <span style="font-size: 10px; color: #9ca3af; margin-left: 4px;">[${route?.name || op.routeId}]</span>
-          </div>
-          <button class="ghost line-unassign-op-btn" data-op-id="${op.id}" data-line-id="${selectedLine.id}" style="font-size: 10px; padding: 1px 6px;">所属解除</button>
-        </div>
-      `;
-    })
-    .join("");
-
   const systemsListHtml = systems
     .map((sys) => {
       const color = getServiceSystemEffectiveColor(sys, selectedLine);
@@ -198,12 +174,12 @@ export function renderLineRightPanel(
 
       const sysOpsHtml = sysOps
         .map((op) => {
-          const route = op.routeId ? state.routes[op.routeId] : undefined;
+          const route = op.id ? state.operations[op.id] : undefined;
           return `
             <div class="card" style="margin-top: 4px; padding: 4px 6px; font-size: 10px; display: flex; justify-content: space-between; align-items: center; background: rgba(0,0,0,0.15);">
               <div>
                 <strong>${op.name}</strong> ${op.operationNumber ? `(${op.operationNumber})` : ""}
-                <span style="color: #9ca3af; margin-left: 4px;">[${route?.name || op.routeId}]</span>
+                <span style="color: #9ca3af; margin-left: 4px;">[${route?.name || op.id}]</span>
               </div>
               <button class="ghost line-unassign-op-btn" data-op-id="${op.id}" data-line-id="${selectedLine.id}" style="font-size: 9px; padding: 1px 4px;">所属解除</button>
             </div>
@@ -225,6 +201,7 @@ export function renderLineRightPanel(
               <button class="danger sys-delete-btn" data-sys-id="${sys.id}" data-testid="sys-delete-${sys.id}" style="font-size: 10px; padding: 1px 6px;">削除</button>
             </div>
           </div>
+          <p style="font-size:10px">路線：${sys.lineIds.map(id => state.lines[id]?.name ?? id).join("・")}</p>
           ${sys.description ? `<p style="font-size: 10px; color: #9ca3af; margin: 3px 0 0 0;">${sys.description}</p>` : ""}
           <div style="margin-top: 6px;">
             ${sysOps.length > 0 ? sysOpsHtml : `<p class="muted" style="font-size: 10px; margin: 2px 0;">所属運行なし</p>`}
@@ -233,7 +210,7 @@ export function renderLineRightPanel(
             <select class="sys-assign-op-select" data-sys-id="${sys.id}" style="font-size: 10px; flex: 1;">
               <option value="">-- 既存運行を系統に所属 --</option>
               ${allOps
-                .filter((op) => !op.lineAssignments?.some((a) => a.serviceSystemId === sys.id))
+                .filter((op) => op.serviceSystemId !== sys.id)
                 .map((op) => `<option value="${op.id}">${op.name}${op.operationNumber ? ` (${op.operationNumber})` : ""}</option>`)
                 .join("")}
             </select>
@@ -252,7 +229,6 @@ export function renderLineRightPanel(
           <h3 style="margin: 0; font-size: 15px;">${selectedLine.name} ${selectedLine.code ? `(${selectedLine.code})` : ""}</h3>
         </div>
         <div style="display: flex; gap: 4px;">
-          <button id="line-create-op-btn" data-line-id="${selectedLine.id}" class="flat-action" style="font-size: 11px; padding: 3px 8px;">＋ 運行作成</button>
           <button id="line-edit-btn" data-testid="line-edit-btn" class="ghost" style="font-size: 11px; padding: 3px 8px;">編集</button>
           <button id="line-delete-btn" data-testid="line-delete-btn" class="danger" style="font-size: 11px; padding: 3px 8px;">削除</button>
         </div>
@@ -268,22 +244,7 @@ export function renderLineRightPanel(
         ${systems.length === 0 ? `<p class="muted" style="font-size: 11px;">この路線にはまだ系統が登録されていません</p>` : systemsListHtml}
       </div>
 
-      <!-- Direct Line Operations Section -->
-      <div style="border-top: 1px solid rgba(255,255,255,0.08); padding-top: 12px;">
-        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
-          <p class="eyebrow" style="margin: 0;">路線直属運行 (${directLineOps.length})</p>
-        </div>
-        <div style="margin-bottom: 8px;">
-          ${directLineOps.length === 0 ? `<p class="muted" style="font-size: 11px;">系統に属さない直属運行はありません</p>` : directOpsListHtml}
-        </div>
-        <div style="display: flex; gap: 4px; align-items: center;">
-          <select id="line-assign-op-select" style="font-size: 10px; flex: 1;">
-            <option value="">-- 既存運行を路線に所属 --</option>
-            ${assignOptionsHtml}
-          </select>
-          <button id="line-assign-op-btn" data-line-id="${selectedLine.id}" class="ghost" style="font-size: 10px; padding: 2px 6px;">所属</button>
-        </div>
-      </div>
+
     </div>
   `;
 }

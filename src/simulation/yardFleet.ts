@@ -1,10 +1,15 @@
 import { vehicleCatalog } from "../data/vehicleCatalog";
-import { executeFleetCommand, type Formation } from "./fleet";
+import { executeFleetCommand, formationWarnings, getRuntimeFormation, type Formation } from "./fleet";
 import type { MapState } from "./model";
 
 export interface YardVehicleView { id: string; name: string; lengthM: number; powered: boolean; destination: string }
 export function yardFormation(state: MapState, cut: { id: string }): Formation {
-  const formation = state.fleet.formations.find((f) => f.id === cut.id);
+  const physical = state.yard?.cuts.find(c=>c.id===cut.id);
+  if(physical?.vehicles) {
+    const formation={id:physical.id,name:physical.name??physical.id,vehicles:physical.vehicles,warnings:[]};
+    return {...formation,warnings:formationWarnings(state.fleet,formation)};
+  }
+  const formation = getRuntimeFormation(state.fleet,cut.id);
   if (!formation) throw new Error(`操車編成がfleetにない: ${cut.id}`);
   return formation;
 }

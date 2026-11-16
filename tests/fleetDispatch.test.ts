@@ -41,7 +41,7 @@ function setupPlacedState(): { state: MapState; formationId: string; routeId: st
     name: "東京→品川",
     stationIds: [station1Id, station2Id],
   }).state;
-  const routeId = Object.values(state.operationRoutes)[0].id;
+  const routeId = Object.values(state.operations)[0].id;
 
   // Acquire test formation
   state = executeCommand(state, {
@@ -99,7 +99,7 @@ describe("Scheduled Dispatch and Legacy Command Cleanup", () => {
     }).state;
 
     expect(getFormationOperationalStatus(state, formationId)).toBe("reserved");
-    const runs = Object.values(state.trainRuns);
+    const runs = Object.values(state.operationExecutions);
     expect(runs.length).toBe(1);
     expect(runs[0].status).toBe("reserved");
     expect(state.operatingTrains.length).toBe(0);
@@ -113,7 +113,7 @@ describe("Scheduled Dispatch and Legacy Command Cleanup", () => {
     state = executeCommand(state, { type: "simulation.tick", elapsedSeconds: 60 }).state;
     expect(getFormationOperationalStatus(state, formationId)).toBe("operating");
     expect(state.operatingTrains.length).toBe(1);
-    expect(Object.values(state.trainRuns)[0].status).toBe("operating");
+    expect(Object.values(state.operationExecutions)[0].status).toBe("operating");
   });
 
   it("allows cancelling pending reservations", () => {
@@ -127,11 +127,11 @@ describe("Scheduled Dispatch and Legacy Command Cleanup", () => {
       departureTimeMs: futureTimeMs,
     }).state;
 
-    const resId = Object.values(state.trainRuns)[0].id;
+    const resId = Object.values(state.operationExecutions)[0].id;
     expect(getFormationOperationalStatus(state, formationId)).toBe("reserved");
 
     state = executeCommand(state, { type: "fleet.dispatch.cancel", reservationId: resId }).state;
-    expect(Object.values(state.trainRuns)[0].status).toBe("cancelled");
+    expect(Object.values(state.operationExecutions)[0].status).toBe("cancelled");
     expect(getFormationOperationalStatus(state, formationId)).toBe("placed");
   });
 

@@ -1,6 +1,11 @@
+import { getCurrentRunFormation,prepareCoupledMovement, synchronizeCoupledTrains } from "./coupledRuntime";
+import { advancePerformance,getFormationPerformance } from "./vehiclePerformance";
+import { resolveRunRoute } from "./stopPosition";
 import { sampleTrack } from "./geometry";
 import { findYardPath } from "./directedPath";
 import type { MapState, OperatingTrain, Point, Route, RouteStop, RouteTraversal, RouteTraversalLeg, RouteTraversalTrack } from "./model";
+import { getStopDwellSeconds } from "./serviceModel";
+import { usableSpans } from "./stationPlaces";
 
 export function findStationRoute(state: MapState, fromStationId: string, toStationId: string,
   endpoints?: { from?: { trackId?: string; distanceM?: number }; to?: { trackId?: string; distanceM?: number } }
@@ -9,11 +14,11 @@ export function findStationRoute(state: MapState, fromStationId: string, toStati
   const to = requireStation(state, toStationId);
   const resolve = (station: typeof from, input?: { trackId?: string; distanceM?: number }) => {
     if (input?.distanceM !== undefined && !input.trackId) throw new Error("停車距離には線路指定が必要です");
-    const stops = station.stopPoints.filter((stop) => !input?.trackId || stop.trackId === input.trackId);
-    if (!stops.length) throw new Error(`駅「${station.name}」に指定線路の停車地点がありません`);
+    const stops = usableSpans(state, station).filter((stop) => !input?.trackId || stop.trackId === input.trackId);
+    if (!stops.length) throw new Error(`駅「${station.name}」に指定線路の停車区間がありません`);
     return stops.map((stop) => {
       const distanceM = input?.distanceM ?? stopMidpoint(stop);
-      if (!Number.isFinite(distanceM) || distanceM < stop.startDistanceM || distanceM > stop.endDistanceM) {
+      if (!Number.isFinite(distanceM) || distanceM < stop.startM || distanceM > stop.endM) {
         throw new Error(`駅「${station.name}」の停車距離が範囲外です`);
       }
       return { trackId: stop.trackId, distanceM };
@@ -33,7 +38,11 @@ export function findStationRoute(state: MapState, fromStationId: string, toStati
       best = spans.map((span) => ({ trackId: span.trackId, fromDistanceM: span.fromM, toDistanceM: span.toM }));
     }
   }
-  if (!best) throw new Error(`「${from.name}」から「${to.name}」へ到達できません（分岐の進行方向を確認してください）`);
+  if (!best) {
+    // どの番線を指定して失敗したのかを出す。中線・側線を指定していると通し運転では繋がらない。
+    const label = (station: typeof from, input?: { trackId?: string }) => input?.trackId ? `「${station.name}」（線路${input.trackId.replace("track-", "")}）` : `「${station.name}」`;
+    throw new Error(`${label(from, endpoints?.from)}から${label(to, endpoints?.to)}へ到達できません（番線の指定、または分岐の進行方向を確認してください）`);
+  }
   return best;
 }
 
@@ -67,29 +76,26 @@ export function createOperationRoute(state: MapState, name: string, stationIds: 
   const lengthM = legs.reduce((sum, leg) => sum + leg.totalDistanceM, 0);
   const routeStops: RouteStop[] = stationIds.map((stId, idx) => {
     const station = state.stations.find((s) => s.id === stId);
+    const spans = station ? usableSpans(state, station) : [];
     const firstTrackId =
-      legs[idx]?.tracks[0]?.trackId || legs[idx - 1]?.tracks.at(-1)?.trackId || station?.stopPoints[0]?.trackId || "";
-    const stopPoint = station?.stopPoints.find((sp) => sp.trackId === firstTrackId) || station?.stopPoints[0];
+      legs[idx]?.tracks[0]?.trackId || legs[idx - 1]?.tracks.at(-1)?.trackId || spans[0]?.trackId || "";
+    const stopPoint = spans.find((span) => span.trackId === firstTrackId) ?? spans[0];
     return {
       id: `rstop-${idx + 1}-${stId}`,
       sequence: idx + 1,
-      stationId: stId,
-      trackId: firstTrackId,
-      stopPointId: stopPoint?.id || "",
-      stopPointIndex: 0,
-      distanceM: 0,
+      sectionId: stopPoint!.sectionId,
       commercialType: "stop",
       dwellSeconds: 5,
+      dayOffset: 0,
     };
   });
 
   return {
-    id: `route-${state.nextRouteId}`,
+    id: `route-${state.nextOperationId}`,
     name: normalized,
     directionName: "下り",
     stops: routeStops,
     legs,
-    stationIds,
     totalDistanceM: lengthM,
     lengthM,
     status: "active",
@@ -106,7 +112,7 @@ export function createOperatingTrain(
   speedKph = 80,
   dwellSeconds = 5
 ): OperatingTrain {
-  const route = requireRoute(state, routeId);
+  const route = resolveRunRoute(state, requireRoute(state, routeId), formationId);
   if (!formationId.trim()) throw new Error("編成IDを入力してください");
   if (!Number.isFinite(speedKph) || speedKph <= 0) throw new Error("列車速度は0より大きくしてください");
   const firstLegTrack = route.legs[0]?.tracks[0];
@@ -116,7 +122,7 @@ export function createOperatingTrain(
     id: `operating-train-${state.nextOperatingTrainId}`,
     name: name.trim() || `列車 ${state.nextOperatingTrainId}`,
     formationId: formationId.trim(),
-    routeId,
+    operationId: routeId,
     speedKph,
     dwellSeconds,
     state: "dwelling",
@@ -130,7 +136,8 @@ export function createOperatingTrain(
 
 export function advanceOperatingTrains(state: MapState, elapsedSeconds: number): void {
   if (!Number.isFinite(elapsedSeconds) || elapsedSeconds <= 0) return;
-  for (const train of state.operatingTrains) advanceTrain(state, train, elapsedSeconds);
+  for (const train of state.operatingTrains) if (prepareCoupledMovement(state, train, elapsedSeconds)) advanceTrain(state, train, elapsedSeconds);
+  synchronizeCoupledTrains(state);
 }
 
 function advanceTrain(state: MapState, train: OperatingTrain, elapsedSeconds: number): void {
@@ -143,8 +150,16 @@ function advanceTrain(state: MapState, train: OperatingTrain, elapsedSeconds: nu
     if (train.remainingDwellSeconds > 0) return;
     train.state = "running";
   }
-  const route = requireRoute(state, train.routeId);
+  const execution = train.operationExecutionId ? state.operationExecutions[train.operationExecutionId] : undefined;
+  const route = resolveRunRoute(state, requireRoute(state, train.operationId), train.formationId, execution?.operationId);
   let travelM = (remainingSeconds * train.speedKph) / 3.6;
+  const performance=getFormationPerformance(state.fleet,getCurrentRunFormation(state,train));
+  if(performance){
+    const leg=route.legs[train.legIndex];
+    const distance=leg.tracks.slice(train.traversalIndex).reduce((n,t)=>n+t.lengthM,0)-train.distanceOnTraversalM;
+    const moved=advancePerformance(train.currentSpeedKph??0,distance,remainingSeconds,train.speedKph,performance);
+    travelM=moved.distanceM;train.currentSpeedKph=moved.speedKph;
+  }
   while (travelM > 0 && train.state === "running") {
     const leg = route.legs[train.legIndex];
     const trackTraversal = leg?.tracks?.[train.traversalIndex];
@@ -167,6 +182,7 @@ function advanceTrain(state: MapState, train: OperatingTrain, elapsedSeconds: nu
     train.distanceOnTraversalM = 0;
     if (train.traversalIndex < leg.tracks.length) continue;
     train.legIndex += 1;
+    if(performance)train.currentSpeedKph=0;
     train.traversalIndex = 0;
     if (train.legIndex >= route.legs.length) {
       train.state = "completed";
@@ -174,7 +190,7 @@ function advanceTrain(state: MapState, train: OperatingTrain, elapsedSeconds: nu
     }
     const nextLegStop = route.stops?.[train.legIndex];
     train.state = "dwelling";
-    train.remainingDwellSeconds = nextLegStop?.dwellSeconds ?? train.dwellSeconds;
+    train.remainingDwellSeconds = getStopDwellSeconds(nextLegStop, train.dwellSeconds);
     break;
   }
 }
@@ -204,11 +220,11 @@ function requireStation(state: MapState, id: string) {
 }
 
 function requireRoute(state: MapState, id: string): Route {
-  const route = state.routes[id];
+  const route = state.operations[id];
   if (!route) throw new Error(`運行経路が存在しません: ${id}`);
   return route;
 }
 
-function stopMidpoint(stop: { startDistanceM: number; endDistanceM: number }) {
-  return (stop.startDistanceM + stop.endDistanceM) / 2;
+function stopMidpoint(stop: { startM: number; endM: number }) {
+  return (stop.startM + stop.endM) / 2;
 }

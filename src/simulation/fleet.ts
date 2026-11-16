@@ -39,19 +39,54 @@ export interface Formation {
   name: string;
   vehicles: FormationVehicle[];
   warnings: BrakeContinuityWarning[];
+  compositionPolicy?: "fixed" | "reconfigurable";
 }
 
-export interface TrainFormationAssignment {
-  formationId: string;
-  orientation: Orientation;
-  destinationStationId: string;
-}
+export type StockMember = ({ kind?: "formation"; formationId: string; vehicleId?: never } | { kind: "vehicle"; vehicleId: string; formationId?: never }) & { orientation: Orientation; destinationStationId?: string };
+export type TrainFormationAssignment = StockMember;
+export const stockMemberId = (member: StockMember): string => member.formationId ?? member.vehicleId;
 
 export interface Train {
   id: string;
   name: string;
   formations: TrainFormationAssignment[];
   warnings: BrakeContinuityWarning[];
+  coreFormationId?: string;
+  coreVehicleId?: string;
+  couplingPolicy?: "fixed" | "reconfigurable";
+  retired?: boolean;
+}
+
+export type OperatingFormation = Train;
+export const isOperatingFormation = (group: Train): boolean => !!(group.coreFormationId || group.coreVehicleId);
+
+/** A runtime view, never a second stored vehicle list. */
+export function getRuntimeFormation(state: FleetState, id: string): Formation | undefined {
+  const single = state.formations.find(f => f.id === id);
+  if (single) return single;
+  const unit = state.vehicleUnits.find(v => v.id === id);
+  if (unit) return { id, name: unit.operatorNumber, vehicles: [{ vehicleId: id, orientation: "forward" }], warnings: [] };
+  const group = state.trains.find(t => t.id === id && isOperatingFormation(t));
+  if (!group) return undefined;
+  const vehicles = group.formations.flatMap(member => {
+    const formation = member.kind === "vehicle" ? getRuntimeFormation(state, member.vehicleId) : state.formations.find(f => f.id === member.formationId);
+    if (!formation) throw new Error(`構成車両・編成がありません: ${stockMemberId(member)}`);
+    return member.orientation === "forward" ? formation.vehicles.map(v => ({ ...v })) : [...formation.vehicles].reverse().map(v => ({ ...v, orientation: v.orientation === "forward" ? "reversed" as const : "forward" as const }));
+  });
+  return { id: group.id, name: group.name, vehicles, warnings: group.warnings };
+}
+
+export function getAssignableFormations(state: FleetState): Formation[] {
+  const groups = state.trains.filter(t => isOperatingFormation(t) && !t.retired && t.formations.length);
+  const owned = new Set(groups.flatMap(t => getRuntimeFormation(state, t.id)!.vehicles.map(v => v.vehicleId)));
+  const managed = new Set(state.formations.flatMap(f => f.vehicles.map(v => v.vehicleId)));
+  return [...state.formations.filter(f => !f.vehicles.some(v => owned.has(v.vehicleId))), ...state.vehicleUnits.filter(v => !managed.has(v.id) && !owned.has(v.id)).map(v => getRuntimeFormation(state,v.id)!), ...groups.map(t => getRuntimeFormation(state, t.id)!)];
+}
+
+export function requireAssignableFormation(state: FleetState, id: string): Formation {
+  const result = getAssignableFormations(state).find(f => f.id === id);
+  if (!result) throw new Error(`ERR_FORMATION_NOT_FOUND: 構成編成・解除済み組成は単独で充当できません（または編成がありません）: ${id}`);
+  return result;
 }
 
 export interface FleetState {
@@ -235,7 +270,8 @@ export function formationWarnings(state: FleetState, formation: Formation): Brak
 
 
 function formationEndpoint(state: FleetState, assignment: TrainFormationAssignment, side: VehicleEndName): FormationVehicle {
-  const formation = requireById(state.formations, assignment.formationId, "編成");
+  const formation = getRuntimeFormation(state, stockMemberId(assignment));
+  if (!formation) throw new Error("構成車両・編成がありません");
   const useFront = assignment.orientation === "forward" ? side === "front" : side === "rear";
   const vehicle = useFront ? formation.vehicles[0] : formation.vehicles.at(-1);
   if (!vehicle) throw new Error(`空の編成です: ${formation.id}`);
@@ -260,7 +296,7 @@ function assertFormationMechanicalConnection(
 
 function trainWarnings(state: FleetState, train: Train): BrakeContinuityWarning[] {
   const warnings = train.formations.flatMap((assignment) => {
-    const formation = requireById(state.formations, assignment.formationId, "編成");
+    const formation = getRuntimeFormation(state, stockMemberId(assignment))!;
     return formation.warnings;
   });
   for (let index = 1; index < train.formations.length; index += 1) {
@@ -269,7 +305,7 @@ function trainWarnings(state: FleetState, train: Train): BrakeContinuityWarning[
     const first = formationEndpoint(state, firstAssignment, "rear");
     const second = formationEndpoint(state, secondAssignment, "front");
     if (connectionViolations(state, first, "rear", second, "front").some((item) => item.type === "through-brake-incompatible")) {
-      warnings.push({ type: "through-brake-discontinuity", firstId: firstAssignment.formationId, secondId: secondAssignment.formationId });
+      warnings.push({ type: "through-brake-discontinuity", firstId: stockMemberId(firstAssignment), secondId: stockMemberId(secondAssignment) });
     }
   }
   return warnings;

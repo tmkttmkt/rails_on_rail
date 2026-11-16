@@ -1,16 +1,17 @@
+import { resolveStop } from "../src/simulation/stopPosition";
 import { describe, expect, it } from "vitest";
 import { executeCommand } from "../src/simulation/commands";
-import { inspectOperationRoute, inspectTrainRun } from "../src/simulation/inspection";
+import { inspectOperationRoute, inspectTrainRun } from "../src/simulation/routeInspection";
 import { createInitialState } from "../src/simulation/model";
 import {
   getEligibleRoutesForPlacement,
   getIneligibleRouteReasons,
   getLines,
-  getServicePatternsByLine,
+  getServiceSystemsByLine,
 } from "../src/simulation/selectors";
 
+/** 直線3本（track-1: 0-200、track-2: 200-400、track-3: 400-600）とA・B・C駅。 */
 function setupTestNetwork() {
-  // Create 3 connected track segments: track-1 (0-200), track-2 (200-400), track-3 (400-600)
   let state = executeCommand(createInitialState(), {
     type: "track.create",
     geometry: "straight",
@@ -40,7 +41,6 @@ function setupTestNetwork() {
     ],
   }).state;
 
-  // Station A at track-1 (20..80)
   state = executeCommand(state, {
     type: "station.createRange",
     name: "A駅",
@@ -49,7 +49,6 @@ function setupTestNetwork() {
     endPosition: { x: 80, y: 0 },
   }).state;
 
-  // Station B at track-2 (220..280)
   state = executeCommand(state, {
     type: "station.createRange",
     name: "B駅",
@@ -58,7 +57,6 @@ function setupTestNetwork() {
     endPosition: { x: 280, y: 0 },
   }).state;
 
-  // Station C at track-3 (420..480)
   state = executeCommand(state, {
     type: "station.createRange",
     name: "C駅",
@@ -70,81 +68,80 @@ function setupTestNetwork() {
   return state;
 }
 
-describe("路線・運行系統・物理運行経路・個別運行 ドメインテスト", () => {
-  it("PT-DOM-01: Line groups ServicePatterns and open ServiceDirections", () => {
-    let state = setupTestNetwork();
+/** 路線「本線」と所属系統「各駅停車」を置く。 */
+function setupLineAndSystem(state: ReturnType<typeof setupTestNetwork>) {
+  let next = executeCommand(state, {
+    type: "line.create",
+    payload: { id: "line-main", name: "本線", code: "MN", color: "#FF0000" },
+  }).state;
 
-    // Create Line
-    state = executeCommand(state, {
-      type: "line.create",
-      payload: { id: "line-main", name: "本線", code: "MN", color: "#FF0000" },
-    }).state;
+  next = executeCommand(next, {
+    type: "serviceSystem.create",
+    payload: { id: "sys-local", lineId: "line-main", name: "各駅停車", shortName: "各停" },
+  }).state;
 
-    // Create ServicePattern
-    state = executeCommand(state, {
-      type: "servicePattern.create",
-      payload: { id: "sp-local", name: "各駅停車", type: "local", lineIds: ["line-main"] },
-    }).state;
+  return next;
+}
 
-    // Add directions
-    state = executeCommand(state, {
-      type: "servicePattern.addDirection",
-      payload: {
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        directionName: "下り",
-        stopPatternStops: [
-          { stationId: "station-1", commercialType: "stop" },
-          { stationId: "station-2", commercialType: "stop" },
-          { stationId: "station-3", commercialType: "stop" },
-        ],
-      },
-    }).state;
+/** A駅→B駅の経路を作る。 */
+function createRouteAB(state: ReturnType<typeof setupTestNetwork>) {
+  return executeCommand(state, {
+    type: "route.create",
+    payload: {
+      id: "route-ab",
+      name: "A-B各停",
+      stops: [
+        { stationId: "station-1", trackId: "track-1" },
+        { stationId: "station-2", trackId: "track-2" },
+      ],
+    },
+  }).state;
+}
+
+/** 機関車1両を取得してA駅へ配置する。 */
+function placeLocomotiveAtA(state: ReturnType<typeof setupTestNetwork>) {
+  let next = executeCommand(state, {
+    type: "fleet.formation-template.acquire",
+    templateId: "test-single-locomotive",
+    name: "101編成",
+  }).state;
+  const formationId = next.fleet.formations.at(-1)!.id;
+
+  next = executeCommand(next, {
+    type: "fleet.formation.place",
+    formationId,
+    stationId: "station-1",
+    trackId: "track-1",
+    distanceM: 50,
+    orientation: "forward",
+  }).state;
+
+  return { state: next, formationId };
+}
+
+describe("路線・運行系統・経路・運行実行 ドメインテスト", () => {
+  it("PT-DOM-01: 路線が所属系統を束ねる", () => {
+    const state = setupLineAndSystem(setupTestNetwork());
 
     const lines = getLines(state);
-    expect(lines).toHaveLength(1); // line-main
+    expect(lines).toHaveLength(1);
     const mainLine = lines.find((l) => l.id === "line-main");
     expect(mainLine?.name).toBe("本線");
-    expect(mainLine?.servicePatternIds).toContain("sp-local");
+    expect(mainLine?.serviceSystemIds).toContain("sys-local");
 
-    const sps = getServicePatternsByLine(state, "line-main");
-    expect(sps).toHaveLength(1);
-    expect(sps[0].directions[0].name).toBe("下り");
+    const systems = getServiceSystemsByLine(state, "line-main");
+    expect(systems).toHaveLength(1);
+    expect(systems[0].name).toBe("各駅停車");
   });
 
-  it("PT-PAT-01: OperationRoute pathfinding with station stop tracks and tangent connectivity", () => {
-    let state = setupTestNetwork();
+  it("PT-PAT-01: 経路探索が停車線路と接線連続性をたどる", () => {
+    let state = setupLineAndSystem(setupTestNetwork());
 
+    // A駅 -> C駅。間のB駅は通らず、track-2 を走り抜ける。
     state = executeCommand(state, {
-      type: "line.create",
-      payload: { id: "line-main", name: "本線", code: "MN", color: "#FF0000" },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.create",
-      payload: { id: "sp-local", name: "各停", type: "local", lineIds: ["line-main"] },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.addDirection",
-      payload: {
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        directionName: "下り",
-        stopPatternStops: [
-          { stationId: "station-1", commercialType: "stop" },
-          { stationId: "station-3", commercialType: "stop" },
-        ],
-      },
-    }).state;
-
-    // Create OperationRoute connecting Station A -> Station C
-    state = executeCommand(state, {
-      type: "operationRoute.create",
+      type: "route.create",
       payload: {
         id: "route-ac",
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
         name: "A-C各停経路",
         stops: [
           { stationId: "station-1", trackId: "track-1" },
@@ -153,264 +150,101 @@ describe("路線・運行系統・物理運行経路・個別運行 ドメイン
       },
     }).state;
 
-    const route = state.operationRoutes["route-ac"];
+    const route = state.operations["route-ac"];
     expect(route).toBeDefined();
-    expect(route.stationIds).toEqual(["station-1", "station-3"]);
-    expect(route.stops).toHaveLength(2);
+    expect(route.stops.map((stop) => resolveStop(state, stop).stationId)).toEqual(["station-1", "station-3"]);
     expect(route.legs).toHaveLength(1);
-    // Traversal should span track-1, track-2, track-3 via junctions
-    expect(route.legs[0].tracks.map((t: any) => t.trackId)).toEqual(["track-1", "track-2", "track-3"]);
+    expect(route.legs[0].tracks.map((t) => t.trackId)).toEqual(["track-1", "track-2", "track-3"]);
   });
 
-  it("PT-RUN-01: TrainRun lifecycle under a single run ID", () => {
-    let state = setupTestNetwork();
+  it("PT-RUN-01: 予約した運行実行が同じIDのまま運行・完了へ進む", () => {
+    let state = createRouteAB(setupLineAndSystem(setupTestNetwork()));
+    const placed = placeLocomotiveAtA(state);
+    state = placed.state;
 
-    // Create Line, ServicePattern, Direction, Route
-    state = executeCommand(state, {
-      type: "line.create",
-      payload: { id: "line-main", name: "本線", code: "MN", color: "#FF0000" },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.create",
-      payload: { id: "sp-local", name: "各停", type: "local", lineIds: ["line-main"] },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.addDirection",
-      payload: {
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        directionName: "下り",
-        stopPatternStops: [
-          { stationId: "station-1", commercialType: "stop" },
-          { stationId: "station-2", commercialType: "stop" },
-        ],
-      },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "operationRoute.create",
-      payload: {
-        id: "route-ab",
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        name: "A-B各停",
-        stops: [
-          { stationId: "station-1", trackId: "track-1" },
-          { stationId: "station-2", trackId: "track-2" },
-        ],
-      },
-    }).state;
-
-    // Acquire vehicle and place at Station A
-    state = executeCommand(state, {
-      type: "fleet.formation-template.acquire",
-      templateId: "test-single-locomotive",
-      name: "101編成",
-    }).state;
-    const fId = state.fleet.formations.at(-1)!.id;
-
-    state = executeCommand(state, {
-      type: "fleet.formation.place",
-      formationId: fId,
-      stationId: "station-1",
-      trackId: "track-1",
-      distanceM: 50,
-      orientation: "forward",
-    }).state;
-
-    // Create scheduled TrainRun in future (+60 seconds)
     const futureTime = state.clock.currentTimeMs + 60_000;
     state = executeCommand(state, {
-      type: "trainRun.create",
-      payload: {
-        id: "tr-101",
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        routeId: "route-ab",
-        formationId: fId,
-        scheduledDepartureTimeMs: futureTime,
-        requestedSpeedKph: 72,
-      },
+      type: "fleet.dispatch.reserve",
+      formationId: placed.formationId,
+      routeId: "route-ab",
+      departureTimeMs: futureTime,
+      requestedSpeedKph: 72,
     }).state;
 
-    let run = state.trainRuns["tr-101"];
-    expect(run.status).toBe("reserved");
+    const executionId = Object.keys(state.operationExecutions)[0];
+    expect(state.operationExecutions[executionId].status).toBe("reserved");
 
-    // Tick simulation by 60s -> transitions to operating under same ID
+    // 60秒進めると同じIDのまま運行中へ移る。
     state = executeCommand(state, { type: "simulation.tick", elapsedSeconds: 60 }).state;
-    run = state.trainRuns["tr-101"];
-    expect(run.status).toBe("operating");
-    expect(run.operatingTrainId).toBeDefined();
+    expect(state.operationExecutions[executionId].status).toBe("operating");
+    expect(state.operationExecutions[executionId].operatingTrainId).toBeDefined();
 
-    // Tick simulation until completed
+    // さらに進めると完了する。
     state = executeCommand(state, { type: "simulation.tick", elapsedSeconds: 60 }).state;
-    run = state.trainRuns["tr-101"];
-    expect(run.status).toBe("completed");
+    expect(state.operationExecutions[executionId].status).toBe("completed");
   });
 
-  it("PT-GRD-01 & PT-GRD-02: Reference protection guards on station and track deletion", () => {
-    let state = setupTestNetwork();
+  it("PT-GRD-01 & PT-GRD-02: 経路から参照されている駅と線路は撤去できない", () => {
+    const state = createRouteAB(setupLineAndSystem(setupTestNetwork()));
 
-    state = executeCommand(state, {
-      type: "line.create",
-      payload: { id: "line-main", name: "本線", code: "MN", color: "#FF0000" },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.create",
-      payload: { id: "sp-local", name: "各停", type: "local", lineIds: ["line-main"] },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.addDirection",
-      payload: {
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        directionName: "下り",
-        stopPatternStops: [
-          { stationId: "station-1", commercialType: "stop" },
-          { stationId: "station-2", commercialType: "stop" },
-        ],
-      },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "operationRoute.create",
-      payload: {
-        id: "route-ab",
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        name: "A-B各停",
-        stops: [
-          { stationId: "station-1", trackId: "track-1" },
-          { stationId: "station-2", trackId: "track-2" },
-        ],
-      },
-    }).state;
-
-    // Station deletion guard
     expect(() =>
       executeCommand(state, { type: "station.delete", stationId: "station-1" })
     ).toThrow("ERR_REFERENCED_BY_ROUTE");
 
-    // Track deletion guard
     expect(() =>
       executeCommand(state, { type: "track.delete", trackId: "track-1" })
     ).toThrow("ERR_TRACK_REFERENCED");
   });
 
-  it("PT-GRD-03: Active run protection guard on Line / ServicePattern deletion", () => {
-    let state = setupTestNetwork();
+  it("PT-GRD-03: 予約中の運行がある路線と系統は削除できない", () => {
+    let state = createRouteAB(setupLineAndSystem(setupTestNetwork()));
+    const placed = placeLocomotiveAtA(state);
+    state = placed.state;
 
+    // 路線・系統への所属を明示した運行を作り、その実行を予約する。
+    const routeStops = state.operations["route-ab"].stops;
     state = executeCommand(state, {
-      type: "line.create",
-      payload: { id: "line-main", name: "本線", code: "MN", color: "#FF0000" },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.create",
-      payload: { id: "sp-local", name: "各停", type: "local", lineIds: ["line-main"] },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.addDirection",
+      type: "operation.create",
       payload: {
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        directionName: "下り",
-        stopPatternStops: [
-          { stationId: "station-1", commercialType: "stop" },
-          { stationId: "station-2", commercialType: "stop" },
-        ],
-      },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "operationRoute.create",
-      payload: {
-        id: "route-ab",
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        name: "A-B各停",
-        stops: [
-          { stationId: "station-1", trackId: "track-1" },
-          { stationId: "station-2", trackId: "track-2" },
-        ],
-      },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "fleet.formation-template.acquire",
-      templateId: "test-single-locomotive",
-      name: "101編成",
-    }).state;
-    const fId = state.fleet.formations.at(-1)!.id;
-
-    state = executeCommand(state, {
-      type: "fleet.formation.place",
-      formationId: fId,
-      stationId: "station-1",
-      trackId: "track-1",
-      distanceM: 50,
-      orientation: "forward",
-    }).state;
-
-    state = executeCommand(state, {
-      type: "trainRun.create",
-      payload: {
-        id: "tr-101",
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
+        id: "op-ab",
+        name: "A-B運行",
         routeId: "route-ab",
-        formationId: fId,
-        scheduledDepartureTimeMs: state.clock.currentTimeMs + 1000,
+        calendar: { weekdays: [0, 1, 2, 3, 4, 5, 6] },
+        stopTimes: [
+          { routeStopId: routeStops[0].id, departureTime: "06:01:00", dayOffset: 0 },
+          { routeStopId: routeStops[1].id, arrivalTime: "06:10:00", dayOffset: 0 },
+        ],
+        lineAssignments: [{ lineId: "line-main", serviceSystemId: "sys-local" }],
+      },
+    }).state;
+
+    state = executeCommand(state, {
+      type: "execution.reserve",
+      payload: {
+        operationId: "op-ab",
+        serviceDate: "1900-01-01",
+        formationId: placed.formationId,
+        scheduledDepartureTimeMs: state.clock.currentTimeMs + 60_000,
         requestedSpeedKph: 80,
       },
     }).state;
 
-    // Line deletion should be blocked
+    expect(Object.values(state.operationExecutions)[0].status).toBe("reserved");
+
     expect(() =>
       executeCommand(state, { type: "line.delete", payload: { id: "line-main" } })
     ).toThrow("ERR_REFERENCED_BY_ACTIVE_RUN");
 
-    // ServicePattern deletion should be blocked
     expect(() =>
-      executeCommand(state, { type: "servicePattern.delete", payload: { id: "sp-local" } })
+      executeCommand(state, { type: "serviceSystem.delete", payload: { id: "sys-local" } })
     ).toThrow("ERR_REFERENCED_BY_ACTIVE_RUN");
   });
 
-  it("PT-AI-01 & PT-AI-02: Preflight inspection functions", () => {
-    let state = setupTestNetwork();
+  it("PT-AI-01 & PT-AI-02: 発車前検査が経路と列車の成立を判定する", () => {
+    let state = setupLineAndSystem(setupTestNetwork());
 
-    state = executeCommand(state, {
-      type: "line.create",
-      payload: { id: "line-main", name: "本線", code: "MN", color: "#FF0000" },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.create",
-      payload: { id: "sp-local", name: "各停", type: "local", lineIds: ["line-main"] },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.addDirection",
-      payload: {
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        directionName: "下り",
-        stopPatternStops: [
-          { stationId: "station-1", commercialType: "stop" },
-          { stationId: "station-2", commercialType: "stop" },
-        ],
-      },
-    }).state;
-
-    // Test inspectOperationRoute
     const routeInspect = inspectOperationRoute(state, {
-      servicePatternId: "sp-local",
-      directionId: "dir-down",
+      serviceSystemId: "sys-local",
       stops: [
         { stationId: "station-1", trackId: "track-1" },
         { stationId: "station-2", trackId: "track-2" },
@@ -419,109 +253,42 @@ describe("路線・運行系統・物理運行経路・個別運行 ドメイン
     expect(routeInspect.valid).toBe(true);
     expect(routeInspect.summary?.tangentValid).toBe(true);
 
-    // Create route
-    state = executeCommand(state, {
-      type: "operationRoute.create",
-      payload: {
-        id: "route-ab",
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        name: "A-B各停",
-        stops: [
-          { stationId: "station-1", trackId: "track-1" },
-          { stationId: "station-2", trackId: "track-2" },
-        ],
-      },
-    }).state;
+    state = createRouteAB(state);
+    const placed = placeLocomotiveAtA(state);
 
-    // Acquire vehicle, place at Station A
-    state = executeCommand(state, {
-      type: "fleet.formation-template.acquire",
-      templateId: "test-single-locomotive",
-      name: "101編成",
-    }).state;
-    const fId = state.fleet.formations.at(-1)!.id;
-
-    state = executeCommand(state, {
-      type: "fleet.formation.place",
-      formationId: fId,
-      stationId: "station-1",
-      trackId: "track-1",
-      distanceM: 50,
-      orientation: "forward",
-    }).state;
-
-    // Test inspectTrainRun
-    const runInspect = inspectTrainRun(state, {
+    const runInspect = inspectTrainRun(placed.state, {
       routeId: "route-ab",
-      formationId: fId,
+      formationId: placed.formationId,
     });
     expect(runInspect.valid).toBe(true);
     expect(runInspect.eligibility.stationMatched).toBe(true);
     expect(runInspect.eligibility.orientationMatched).toBe(true);
   });
 
-  it("PT-UI-01: Eligible route filtering and reason reporting for vehicle placement", () => {
-    let state = setupTestNetwork();
-
-    state = executeCommand(state, {
-      type: "line.create",
-      payload: { id: "line-main", name: "本線", code: "MN", color: "#FF0000" },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.create",
-      payload: { id: "sp-local", name: "各停", type: "local", lineIds: ["line-main"] },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "servicePattern.addDirection",
-      payload: {
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        directionName: "下り",
-        stopPatternStops: [
-          { stationId: "station-1", commercialType: "stop" },
-          { stationId: "station-2", commercialType: "stop" },
-        ],
-      },
-    }).state;
-
-    state = executeCommand(state, {
-      type: "operationRoute.create",
-      payload: {
-        id: "route-ab",
-        servicePatternId: "sp-local",
-        directionId: "dir-down",
-        name: "A-B各停",
-        stops: [
-          { stationId: "station-1", trackId: "track-1" },
-          { stationId: "station-2", trackId: "track-2" },
-        ],
-      },
-    }).state;
+  it("PT-UI-01: 配置駅が始発でない経路は不適合として理由が出る", () => {
+    let state = createRouteAB(setupLineAndSystem(setupTestNetwork()));
 
     state = executeCommand(state, {
       type: "fleet.formation-template.acquire",
       templateId: "test-single-locomotive",
       name: "101編成",
     }).state;
-    const fId = state.fleet.formations.at(-1)!.id;
+    const formationId = state.fleet.formations.at(-1)!.id;
 
-    // Place vehicle at Station B (track-2) - station mismatch with route starting at Station A
+    // 経路の始発はA駅。B駅へ置くと不適合になる。
     state = executeCommand(state, {
       type: "fleet.formation.place",
-      formationId: fId,
+      formationId,
       stationId: "station-2",
       trackId: "track-2",
       distanceM: 50,
       orientation: "forward",
     }).state;
 
-    const eligible = getEligibleRoutesForPlacement(state, fId);
+    const eligible = getEligibleRoutesForPlacement(state, formationId);
     expect(eligible).toHaveLength(0);
 
-    const reasons = getIneligibleRouteReasons(state, fId, "route-ab");
+    const reasons = getIneligibleRouteReasons(state, formationId, "route-ab");
     expect(reasons.some((r) => r.includes("配置駅と経路始発駅"))).toBe(true);
   });
 });

@@ -1,0 +1,164 @@
+formatVersion: 1
+catalog: vehicle-emu
+
+# Game approximations; see docs/research/tobu-30000.md.
+items:
+  - id: tobu-30000-tc
+    name: 東武30000系相当 TC
+    manufacturerId: generic-railway-workshop
+    manufacturerModelName: TOBU-30000-approx-TC
+    status: draft
+    introducedYear: 1996
+    massT: 30
+    dimensions:
+      lengthOverCouplersM: 20
+      maximumWidthM: 2.789
+      maximumHeightM: 4.080
+    runningGear:
+      gaugeMm: 1067
+    capabilities:
+      selfPropelled: false
+      canHaulOtherVehicles: false
+      passengerCapacity: 139
+    performance:
+      maximumSpeedKmh: 120
+      accelerationKmhPerSecond: 3.3
+      serviceDecelerationKmhPerSecond: 3.7
+      emergencyDecelerationKmhPerSecond: 4.5
+    connections:
+      front:
+        couplerSystemId: emu-tight-lock
+        throughBrakeSystemIds: [electric-command]
+      rear:
+        couplerSystemId: emu-tight-lock
+        throughBrakeSystemIds: [electric-command]
+    sources:
+      - https://www.tobu.co.jp/corporation/rail/vehicles/
+
+  - id: tobu-30000-m1
+    name: 東武30000系相当 M1
+    manufacturerId: generic-railway-workshop
+    manufacturerModelName: TOBU-30000-approx-M1
+    status: draft
+    introducedYear: 1996
+    massT: 36.5
+    dimensions:
+      lengthOverCouplersM: 20
+      maximumWidthM: 2.789
+      maximumHeightM: 4.080
+    runningGear:
+      gaugeMm: 1067
+    capabilities:
+      selfPropelled: true
+      canHaulOtherVehicles: true
+      passengerCapacity: 139
+    performance:
+      maximumSpeedKmh: 120
+      accelerationKmhPerSecond: 3.3
+      serviceDecelerationKmhPerSecond: 3.7
+      emergencyDecelerationKmhPerSecond: 4.5
+    connections:
+      front:
+        couplerSystemId: emu-tight-lock
+        throughBrakeSystemIds: [electric-command]
+      rear:
+        couplerSystemId: emu-tight-lock
+        throughBrakeSystemIds: [electric-command]
+    sources:
+      - https://www.tobu.co.jp/corporation/rail/vehicles/
+
+  - id: tobu-30000-m2
+    name: 東武30000系相当 M2
+    manufacturerId: generic-railway-workshop
+    manufacturerModelName: TOBU-30000-approx-M2
+    status: draft
+    introducedYear: 1996
+    massT: 37.5
+    dimensions:
+      lengthOverCouplersM: 20
+      maximumWidthM: 2.789
+      maximumHeightM: 4.080
+    runningGear:
+      gaugeMm: 1067
+    capabilities:
+      selfPropelled: true
+      canHaulOtherVehicles: true
+      passengerCapacity: 139
+    performance:
+      maximumSpeedKmh: 120
+      accelerationKmhPerSecond: 3.3
+      serviceDecelerationKmhPerSecond: 3.7
+      emergencyDecelerationKmhPerSecond: 4.5
+    connections:
+      front:
+        couplerSystemId: emu-tight-lock
+        throughBrakeSystemIds: [electric-command]
+      rear:
+        couplerSystemId: emu-tight-lock
+        throughBrakeSystemIds: [electric-command]
+    sources:
+      - https://www.tobu.co.jp/corporation/rail/vehicles/
+
+  - id: tobu-30000-m3
+    name: 東武30000系相当 M3
+    manufacturerId: generic-railway-workshop
+    manufacturerModelName: TOBU-30000-approx-M3
+    status: draft
+    introducedYear: 1996
+    massT: 36
+    dimensions:
+      lengthOverCouplersM: 20
+      maximumWidthM: 2.789
+      maximumHeightM: 4.080
+    runningGear:
+      gaugeMm: 1067
+    capabilities:
+      selfPropelled: true
+      canHaulOtherVehicles: true
+      passengerCapacity: 139
+    performance:
+      maximumSpeedKmh: 120
+      accelerationKmhPerSecond: 3.3
+      serviceDecelerationKmhPerSecond: 3.7
+      emergencyDecelerationKmhPerSecond: 4.5
+    connections:
+      front:
+        couplerSystemId: emu-tight-lock
+        throughBrakeSystemIds: [electric-command]
+      rear:
+        couplerSystemId: emu-tight-lock
+        throughBrakeSystemIds: [electric-command]
+    sources:
+      - https://www.tobu.co.jp/corporation/rail/vehicles/
+
+  - id: tobu-30000-t
+    name: 東武30000系相当 T
+    manufacturerId: generic-railway-workshop
+    manufacturerModelName: TOBU-30000-approx-T
+    status: draft
+    introducedYear: 1996
+    massT: 29
+    dimensions:
+      lengthOverCouplersM: 20
+      maximumWidthM: 2.789
+      maximumHeightM: 4.080
+    runningGear:
+      gaugeMm: 1067
+    capabilities:
+      selfPropelled: false
+      canHaulOtherVehicles: false
+      passengerCapacity: 139
+    performance:
+      maximumSpeedKmh: 120
+      accelerationKmhPerSecond: 3.3
+      serviceDecelerationKmhPerSecond: 3.7
+      emergencyDecelerationKmhPerSecond: 4.5
+    connections:
+      front:
+        couplerSystemId: emu-tight-lock
+        throughBrakeSystemIds: [electric-command]
+      rear:
+        couplerSystemId: emu-tight-lock
+        throughBrakeSystemIds: [electric-command]
+    sources:
+      - https://www.tobu.co.jp/corporation/rail/vehicles/

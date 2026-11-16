@@ -5,6 +5,7 @@ import { calculateTangentAngleDifferenceRad, getTrackTangentAtPosition, TANGENT_
 import { inspectTrackRadii } from "../src/simulation/inspection";
 import { createSaveFile, parseMapState, parseSaveFile, serializeSaveFile, validateMapState } from "../src/simulation/persistence";
 import { trackCatalog } from "../src/data/trackCatalog";
+import { toLegacyStationShape } from "./legacyStationShape";
 
 const SPEC = {
   gaugeId: "gauge-1067mm",
@@ -37,13 +38,13 @@ const place = (state: MapState, command: Partial<Extract<MapCommand, { type: "tu
 describe("転てつ器", () => {
   it("線路上へ番数を指定して設置すると分岐側線路と接続点を生成する", () => {
     const state = place(baseState());
-    expect(state.turnouts).toHaveLength(1);
-    const turnout = state.turnouts[0];
+    expect(state.junctions.filter((j) => j.kind === "turnout")).toHaveLength(1);
+    const turnout = state.junctions.filter((j) => j.kind === "turnout")[0];
     expect(turnout.typeId).toBe("turnout-no12");
     expect(turnout.throughTrackId).toBe("track-1");
     expect(state.tracks).toHaveLength(2);
 
-    const junction = state.junctions.find((item) => item.id === turnout.junctionId);
+    const junction = state.junctions.find((item) => item.id === turnout.id);
     expect(junction).toBeDefined();
     const portTrackIds = junction!.ports.map((port) => port.trackId).sort();
     expect(portTrackIds).toEqual([turnout.divergingTrackId, turnout.throughTrackId].sort());
@@ -51,7 +52,7 @@ describe("転てつ器", () => {
 
   it("分岐点で基準線と接線連続な分岐側線形を生成する", () => {
     const state = place(baseState());
-    const turnout = state.turnouts[0];
+    const turnout = state.junctions.filter((j) => j.kind === "turnout")[0];
     const base = state.tracks.find((t) => t.id === turnout.throughTrackId)!;
     const diverging = state.tracks.find((t) => t.id === turnout.divergingTrackId)!;
     const origin = diverging.points[0];
@@ -71,7 +72,7 @@ describe("転てつ器", () => {
     for (const typeId of ["turnout-no8", "turnout-no12", "turnout-no18"]) {
       const state = place(baseState(), { typeId });
       const type = trackCatalog.getTurnoutType(typeId);
-      const diverging = state.tracks.find((t) => t.id === state.turnouts[0].divergingTrackId)!;
+      const diverging = state.tracks.find((t) => t.id === state.junctions.filter((j) => j.kind === "turnout")[0].divergingTrackId)!;
       expect(diverging.engineering.builtMinimumRadiusM).toBeCloseTo(type.divergingRadiusM, 0);
       expect(diverging.engineering.designSpeedKmh).toBe(type.divergingSpeedKmh);
     }
@@ -85,7 +86,7 @@ describe("転てつ器", () => {
     const right = place(baseState(), { side: "right" });
     const left = place(baseState(), { side: "left" });
     const endOf = (state: MapState) => {
-      const track = state.tracks.find((t) => t.id === state.turnouts[0].divergingTrackId)!;
+      const track = state.tracks.find((t) => t.id === state.junctions.filter((j) => j.kind === "turnout")[0].divergingTrackId)!;
       return track.points[track.points.length - 1];
     };
     expect(endOf(right).y).toBeGreaterThan(0);
@@ -99,11 +100,11 @@ describe("転てつ器", () => {
 
   it("撤去すると分岐側線路と接続点が残らない", () => {
     const state = place(baseState());
-    const turnout = state.turnouts[0];
-    const after = executeCommand(state, { type: "turnout.delete", turnoutId: turnout.id }).state;
-    expect(after.turnouts).toHaveLength(0);
+    const turnout = state.junctions.filter((j) => j.kind === "turnout")[0];
+    const after = executeCommand(state, { type: "turnout.delete", junctionId: turnout.id }).state;
+    expect(after.junctions.filter((j) => j.kind === "turnout")).toHaveLength(0);
     expect(after.tracks.map((t) => t.id)).not.toContain(turnout.divergingTrackId);
-    expect(after.junctions.map((j) => j.id)).not.toContain(turnout.junctionId);
+    expect(after.junctions.map((j) => j.id)).not.toContain(turnout.id);
     validateMapState(after);
   });
 
@@ -122,14 +123,14 @@ describe("転てつ器", () => {
       type: "turnout.attach", trackId: "track-1", divergingTrackId: "track-2", position: { x: 500, y: 0 },
     }).state;
 
-    expect(state.turnouts).toHaveLength(1);
-    const turnout = state.turnouts[0];
+    expect(state.junctions.filter((j) => j.kind === "turnout")).toHaveLength(1);
+    const turnout = state.junctions.filter((j) => j.kind === "turnout")[0];
     expect(turnout.throughTrackId).toBe("track-1");
     expect(turnout.divergingTrackId).toBe("track-2");
     // 7度を受けられる最も緩い番数が選ばれる
     expect(trackCatalog.getTurnoutType(turnout.typeId).frogNumber).toBeLessThanOrEqual(8);
 
-    const junction = state.junctions.find((item) => item.id === turnout.junctionId)!;
+    const junction = state.junctions.find((item) => item.id === turnout.id)!;
     expect(junction.ports.map((p) => p.trackId).sort()).toEqual(["track-1", "track-2"]);
 
     // 転てつ器が受け持つ角度は不正接続としない
@@ -175,7 +176,7 @@ describe("転てつ器", () => {
       type: "track.connect", trackId: "track-1", otherTrackId: "track-2", position: { x: 2000, y: 0 },
     }).state;
     expect(state.junctions).toHaveLength(1);
-    expect(state.turnouts).toHaveLength(0);
+    expect(state.junctions.filter((j) => j.kind === "turnout")).toHaveLength(0);
     expect(inspectTrackRadii(state).topology.connectedComponents).toHaveLength(1);
 
     // 角度のついた端点は継目では繋げない
@@ -193,21 +194,22 @@ describe("転てつ器", () => {
   it("保存して読み込んでも転てつ器が保持される", () => {
     const state = place(baseState());
     const restored = parseSaveFile(serializeSaveFile(createSaveFile("転てつ器", state))).state;
-    expect(restored.version).toBe(15);
-    expect(restored.turnouts).toEqual(state.turnouts);
+    expect(restored.version).toBe(25);
+    expect(restored.junctions.filter((j) => j.kind === "turnout")).toEqual(state.junctions.filter((j) => j.kind === "turnout"));
   });
 
   it("version 11 のセーブへ空の転てつ器一覧を補ってversion 12へ移行する", () => {
     const state = baseState();
     const raw: Record<string, unknown> = JSON.parse(JSON.stringify(state));
     raw.version = 11;
+    toLegacyStationShape(raw);
     delete raw.turnouts;
     delete raw.nextTurnoutId;
 
     const migrated = parseMapState(JSON.stringify(raw));
-    expect(migrated.version).toBe(15);
-    expect(migrated.turnouts).toEqual([]);
-    expect(migrated.nextTurnoutId).toBe(1);
+    expect(migrated.version).toBe(25);
+    expect(migrated.junctions.filter((j) => j.kind === "turnout")).toEqual([]);
+    expect(migrated).not.toHaveProperty("nextTurnoutId");
     expect(migrated.tracks).toHaveLength(1);
   });
 });

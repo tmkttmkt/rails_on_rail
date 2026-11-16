@@ -52,8 +52,9 @@ const STABLING_MIN_RADIUS_M = 250;
 const STABLING_MIN_USABLE_M = 150;
 const STATION_MAX_DISTANCE_M = 150;  // 駅ノードからこの距離内の線路へ設置する
 const STATION_DUPLICATE_M = 300;     // 同名駅がこの距離内にあれば同一とみなす
-// 別名の駅がこの距離内にある場合は、線路に近い方だけを残す。
-// 他社の隣接駅（乗換駅）が、地図に無い自社線の代わりに本線へ付くのを防ぐ。
+// 未確定の駅をこの距離内に置かない。確定した駅のそばに名前だけの駅を重ねないため。
+// 停車区間を確定できた駅はこの距離で除外しない（成増と地下鉄成増のように別会社の別駅が並ぶ）。
+// 他社線へホームが付くのは、ホームと線路の事業者一致で防いでいる。
 const STATION_MIN_SEPARATION_M = 250;
 // ホーム照合候補を駅の近傍へ限定する距離。距離だけでは旅客線路として採用しない。
 const STATION_TRACK_RADIUS_M = 150;
@@ -484,9 +485,29 @@ for (const node of stationNodes) {
   if (!prefix || !knownRailOperators.has(node.operator)) continue;
   const operators = refOperators.get(prefix) ?? new Set<string>(); operators.add(node.operator); refOperators.set(prefix, operators);
 }
+/**
+ * 駅ノードの事業者を、その場所の線路に乗っている事業者へ対応づける。
+ * タグがそのまま使えないことがある（例: 東上線の池袋はOSMで`operator=Tojoouter`）。
+ * network、同じref接頭辞を持つ既知駅の事業者、operator欠損時のホーム一致を順に見る。
+ * 推測で埋めず、一意に決まらなければそのままにして未確定へ回す。
+ */
+function resolveStationOperator(node: StationNode, target: Point, nearby: OsmPassengerTrack[]): { operator: string; evidence: string } {
+  const localOperators = [...new Set(nearby.flatMap((t) => t.sections.flatMap((s) => (s.operator ?? "").split(";").map((v) => v.trim()).filter(Boolean))))];
+  if (localOperators.includes(node.operator)) return { operator: node.operator, evidence: "station-operator" };
+  const prefix = node.ref.match(/^[A-Za-z]+/)?.[0];
+  const refOwners = prefix ? [...(refOperators.get(prefix) ?? [])].filter((op) => localOperators.includes(op)) : [];
+  if (node.network && localOperators.includes(node.network)) return { operator: node.network, evidence: "station-network" };
+  if (refOwners.length === 1) return { operator: refOwners[0], evidence: "consistent-station-ref-prefix" };
+  if (!node.operator) {
+    const matchingOwners = localOperators.filter((op) => matchStationPlatforms(target, op, nearby, platformPolylines).matches.length > 0);
+    if (matchingOwners.length === 1) return { operator: matchingOwners[0], evidence: "unique-local-platform-operator" };
+  }
+  return { operator: node.operator, evidence: "station-operator" };
+}
+
 const pendingStations: { node: StationNode; target: Point; reason: string }[] = [];
-const stationStats = { placed: 0, tooFar: 0, duplicate: 0, crowded: 0, failed: 0, stopPoints: 0 };
-const placedStations: { name: string; point: Point }[] = [];
+const stationStats = { placed: 0, tooFar: 0, duplicate: 0, crowded: 0, failed: 0, sections: 0, merged: 0 };
+const placedStations: { name: string; point: Point; stationId?: string }[] = [];
 
 // 線路に近い順に並べ、近い駅から確定させる。
 // 乗換駅では自社線に乗っている方が近くなるため、正しい側が残る。
@@ -510,70 +531,72 @@ candidates.sort((a, b) => a.distance - b.distance);
 
 for (const candidate of candidates) {
   const { node, target } = candidate;
-  if (placedStations.some((s) => s.name === node.name && Math.hypot(s.point.x - target.x, s.point.y - target.y) < STATION_DUPLICATE_M)) {
-    stationDiagnostics.push({ name: node.name, operator: node.operator, status: "skipped-duplicate", warnings: [], ranges: [] });
+  // 同じ場所の同名ノードは同じ実在駅である。乗換駅では事業者ごとにノードが分かれるため、
+  // 駅をもう一つ作らず、そのノードから確定した番線だけを既存の停車場へ足す。
+  const sameStation = placedStations.find((s) => s.name === node.name && Math.hypot(s.point.x - target.x, s.point.y - target.y) < STATION_DUPLICATE_M);
+  if (sameStation) {
+    const diagnostic = { name: node.name, operator: node.operator, status: "skipped-duplicate", warnings: [] as string[], ranges: [] as unknown[] };
+    stationDiagnostics.push(diagnostic);
     stationStats.duplicate += 1;
+    if (sameStation.stationId) {
+      const nearbyTracks = passengerTracks.filter((track) => nearestOnTrack(track.points, target).distance <= STATION_TRACK_RADIUS_M);
+      const resolved = resolveStationOperator(node, target, nearbyTracks);
+      for (const match of matchStationPlatforms(target, resolved.operator, nearbyTracks, platformPolylines).matches) {
+        const track = state.tracks.find((t) => t.id === match.trackId)!;
+        const usable = getPlatformImportRange(state, track, match.startM, match.endM);
+        if (!usable) continue;
+        try {
+          run({ type: "station.section.add", stationId: sameStation.stationId, ranges: [{ trackId: track.id, startM: usable.startM, endM: usable.endM }] });
+          diagnostic.ranges.push({ ...match, startM: usable.startM, endM: usable.endM, mergedInto: sameStation.stationId, resolvedOperator: resolved.operator, operatorEvidence: resolved.evidence });
+          stationStats.merged += 1;
+          stationStats.sections += 1;
+        } catch (error) {
+          // 既にある番線と重なる場合は何もしない。別事業者のノードが同じホームを指しているだけである。
+          // 理由を残す。黙って落とすと、命令の形が変わったときに気づけない。
+          diagnostic.warnings.push(`section-not-merged:${track.id}:${(error as Error).message}`);
+        }
+      }
+      diagnostic.status = diagnostic.ranges.length ? "merged-into-same-station" : diagnostic.status;
+    }
     continue;
   }
-  if (placedStations.some((s) => Math.hypot(s.point.x - target.x, s.point.y - target.y) < STATION_MIN_SEPARATION_M)) {
-    stationDiagnostics.push({ name: node.name, operator: node.operator, status: "unresolved", warnings: ["nearby-other-station"], ranges: [] });
-    stationStats.crowded += 1;
-    continue;
-  }
+  // 近いだけでは除外しない。成増と地下鉄成増のように、200 m離れた別会社の別駅がある。
+  // 同じ場所の同じ駅は上の同名判定で扱い、範囲の重なりは station.register の検査が拒否する。
   const nearby = passengerTracks.filter((track) => nearestOnTrack(track.points, target).distance <= STATION_TRACK_RADIUS_M);
   const localOperators = [...new Set(nearby.flatMap((t) => t.sections.flatMap((s) => (s.operator ?? "").split(";").map((v) => v.trim()).filter(Boolean))))];
-  let resolvedOperator = node.operator, operatorEvidence = "station-operator";
-  if (!localOperators.includes(resolvedOperator)) {
-    const prefix = node.ref.match(/^[A-Za-z]+/)?.[0];
-    const refOwners = prefix ? [...(refOperators.get(prefix) ?? [])].filter((op) => localOperators.includes(op)) : [];
-    if (node.network && localOperators.includes(node.network)) { resolvedOperator = node.network; operatorEvidence = "station-network"; }
-    else if (refOwners.length === 1) { resolvedOperator = refOwners[0]; operatorEvidence = "consistent-station-ref-prefix"; }
-    else if (!node.operator) {
-      const matchingOwners = localOperators.filter((op) => matchStationPlatforms(target, op, nearby, platformPolylines).matches.length > 0);
-      if (matchingOwners.length === 1) { resolvedOperator = matchingOwners[0]; operatorEvidence = "unique-local-platform-operator"; }
-    }
-  }
+  const { operator: resolvedOperator, evidence: operatorEvidence } = resolveStationOperator(node, target, nearby);
   const matching = matchStationPlatforms(target, resolvedOperator, nearby, platformPolylines);
   const diagnostic = { name: node.name, operator: node.operator, status: "unresolved", warnings: [...matching.warnings], resolvedOperator, operatorEvidence, ranges: [] as unknown[] };
   stationDiagnostics.push(diagnostic);
   const createdIds: string[] = [];
+  // 1駅＝1停車場。番線ごとの停車区間をまとめ、1回の登録で作る。
+  const sections: { trackId: string; startM: number; endM: number }[] = [];
   for (const match of matching.matches) {
     const track = state.tracks.find((t) => t.id === match.trackId)!;
-    const points = track.points;
     const usable = getPlatformImportRange(state, track, match.startM, match.endM);
     if (!usable) {
       diagnostic.warnings.push(`junction-clipped-platform:${track.id}`); continue;
     }
-    const startAlong = usable.startM;
-    const endAlong = usable.endM;
+    sections.push({ trackId: track.id, startM: usable.startM, endM: usable.endM });
+    diagnostic.ranges.push({ ...match, startM: usable.startM, endM: usable.endM });
+  }
+  if (sections.length > 0) {
     const id = `station-${state.nextStationId}`;
     try {
-      run({
-        type: "station.createRange",
-        name: node.name,
-        trackId: track.id,
-        startPosition: pointAlong(points, startAlong),
-        endPosition: pointAlong(points, endAlong),
-        includeTrackGroup: false,
-      });
+      // 実測のホーム端をそのまま停車区間にするため、根拠は source とする。
+      run({ type: "station.register", station: { name: node.name, role: "platform", basis: "source", sections } });
       createdIds.push(id);
-      diagnostic.ranges.push({ ...match, startM: usable.startM, endM: usable.endM });
-    } catch { diagnostic.warnings.push(`range-command-failed:${track.id}`); }
+    } catch { diagnostic.warnings.push("register-command-failed"); }
   }
   if (createdIds.length === 0) {
     stationStats.failed += 1;
     const reason = !resolvedOperator || !localOperators.includes(resolvedOperator) ? "ホームに対応する事業者・路線の所属を確定できない" : matching.warnings.includes("platform-geometry-missing") ? "元OSMに対応するホーム形状がない" : "ホーム形状と線路の対応範囲を確定できない";
     pendingStations.push({ node, target, reason }); continue;
   }
-  if (createdIds.length > 1) {
-    try {
-      run({ type: "station.merge", stationIds: createdIds });
-    } catch { /* 統合できなければ個別のまま残す */ }
-  }
   diagnostic.status = diagnostic.warnings.length ? "imported-with-warnings" : "imported";
-  placedStations.push({ name: node.name, point: target });
+  placedStations.push({ name: node.name, point: target, stationId: createdIds[0] });
   stationStats.placed += 1;
-  stationStats.stopPoints += createdIds.length;
+  stationStats.sections += sections.length;
 }
 // 確定できる同名駅を先に作り、未確定ノードがそちらを阻害しないよう最後に保持する。
 for (const pending of pendingStations) {
@@ -585,7 +608,7 @@ if (stationsPath) {
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
   fs.writeFileSync(`${outputPath}.stations.report`, JSON.stringify({ policy: "platform-edge-local-operator-no-fallback", source: inputPath, stationSource: stationsPath, platformSource: platformsPath ?? null, minimumRangeM: MIN_PASSENGER_IMPORT_LENGTH_M, summary: { imported: stationStats.placed, unresolved: stationDiagnostics.filter((d) => d.status === "unresolved").length, retainedUnresolved: state.stations.filter((s) => s.unresolvedReason).length, importedWithWarnings: stationDiagnostics.filter((d) => d.status === "imported-with-warnings").length }, stations: stationDiagnostics }, null, 2));
   console.log(`旅客駅診断: ${outputPath}.stations.report（ホーム・事業者の欠損や曖昧な対応は未確定。近傍線路への代用なし）`);
-  console.log(`Phase 3 駅: 設置=${stationStats.placed}（停車地点${stationStats.stopPoints}, ホーム${platformPolylines.length}本） 線路から遠い=${stationStats.tooFar} 同名重複=${stationStats.duplicate} 近接で除外=${stationStats.crowded} 失敗=${stationStats.failed}`);
+  console.log(`Phase 3 駅: 設置=${stationStats.placed}（停車区間${stationStats.sections}, ホーム${platformPolylines.length}本） 線路から遠い=${stationStats.tooFar} 同名重複=${stationStats.duplicate}（うち番線を合流=${stationStats.merged}） 近接で除外=${stationStats.crowded} 失敗=${stationStats.failed}`);
 }
 
 // ---- Phase 4: 構内に停車場を作る ---------------------------------------
@@ -647,14 +670,14 @@ function spanInside(points: Point[], ring: Point[]): { startM: number; endM: num
   return bestEnd - bestStart >= DEPOT_MIN_SPAN_M ? { startM: bestStart, endM: bestEnd } : undefined;
 }
 
-const depotStats = { byLanduse: 0, byCluster: 0, stopPoints: 0, skippedSmall: 0 };
+const depotStats = { byLanduse: 0, byCluster: 0, sections: 0, skippedSmall: 0 };
 const depotNames = new Set<string>();
 
 function facilityName(center: Point): string {
   let baseName = "車両基地";
   let nearestDistance = Infinity;
   for (const station of state.stations) {
-    if (station.kind !== "station") continue;
+    if (station.role !== "platform") continue;
     const distance = Math.hypot(station.position.x - center.x, station.position.y - center.y);
     if (distance < nearestDistance) { nearestDistance = distance; baseName = `${station.name}車両基地`; }
   }
@@ -666,32 +689,19 @@ function facilityName(center: Point): string {
 
 function createFacility(parts: { trackId: string; points: Point[]; startM: number; endM: number }[]): boolean {
   const name = facilityName(parts[0].points[Math.floor(parts[0].points.length / 2)]);
-  const createdIds: string[] = [];
-  for (const part of parts) {
-    const id = `station-${state.nextStationId}`;
-    try {
-      run({
-        type: "station.createRange",
-        kind: "depot",
-        name,
-        trackId: part.trackId,
-        startPosition: pointAlong(part.points, part.startM),
-        endPosition: pointAlong(part.points, part.endM),
-        includeTrackGroup: false,
-      });
-      createdIds.push(id);
-    } catch { /* 範囲を取れない構内線は飛ばす */ }
+  const sections = parts.map((part) => ({ trackId: part.trackId, startM: part.startM, endM: part.endM }));
+  if (sections.length === 0) return false;
+  try {
+    run({ type: "station.register", station: { name, role: "workshop", basis: "layout", sections } });
+  } catch {
+    return false; // 範囲を取れない構内線の集まりは飛ばす
   }
-  if (createdIds.length === 0) return false;
-  if (createdIds.length > 1) {
-    try { run({ type: "station.merge", stationIds: createdIds }); } catch { /* 個別のまま */ }
-  }
-  depotStats.stopPoints += createdIds.length;
+  depotStats.sections += sections.length;
   return true;
 }
 
 const coveredTrackIds = (): Set<string> =>
-  new Set(state.stations.flatMap((st) => st.stopPoints.map((sp) => sp.trackId)));
+  new Set(state.stations.flatMap((st) => st.sections.map((section) => section.trackId)));
 
 // 1. 鉄道用地の内側
 for (const ring of landusePolygons) {
@@ -748,7 +758,7 @@ for (const ring of landusePolygons) {
     if (createFacility(parts)) depotStats.byCluster += 1;
   }
 }
-console.log(`Phase 4 構内の停車場: 鉄道用地から${depotStats.byLanduse}箇所 / 構内線から${depotStats.byCluster}箇所（停車地点${depotStats.stopPoints}, 小規模で除外${depotStats.skippedSmall}）`);
+console.log(`Phase 4 構内の停車場: 鉄道用地から${depotStats.byLanduse}箇所 / 構内線から${depotStats.byCluster}箇所（停車区間${depotStats.sections}, 小規模で除外${depotStats.skippedSmall}）`);
 
 // ---- 結果 ---------------------------------------------------------------
 const inspection = inspectTrackRadii(state);

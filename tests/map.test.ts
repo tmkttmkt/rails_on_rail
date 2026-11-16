@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { centeredConnectionCandidateIndex, connectionCandidateCount, connectionCandidateIndexFromSelectedTrack, executeCommand, pairByAlignment, pairByCenter } from "../src/simulation/commands";
+import { executeCommand } from "../src/simulation/commands";
+import { normalizeBox, selectWithinBox } from "../src/ui/uiHelpers";
+import { centeredConnectionCandidateIndex, connectionCandidateCount, connectionCandidateIndexFromSelectedTrack, pairByAlignment, pairByCenter } from "../src/simulation/trackBundle";
 import { analyzeLine, analyzeTrackLines, closestPointOnSegment, createParallelLines, findNearestStraightStartPoint, findNearestTrackEndpoint, findNearestTrackPoint, polylineOverlapLength, projectPointToAxis, recommendedCantMm, sampleArcChain, sampleTrack } from "../src/simulation/geometry";
 import { CAMERA_MAX_ZOOM, CAMERA_MIN_ZOOM, createInitialCamera, createInitialState, distanceToSegment, screenToWorld, worldToScreen, zoomAt } from "../src/simulation/model";
 
@@ -333,9 +335,9 @@ describe("free map", () => {
     let state = executeCommand(createInitialState(), { type: "track.create", geometry: "straight", points: [{ x: 0, y: 0 }, { x: 200, y: 0 }] }).state;
     state = executeCommand(state, { type: "station.createRange", name: " 仮駅 ", trackId: "track-1", startPosition: { x: 40, y: 7 }, endPosition: { x: 120, y: -3 } }).state;
     expect(state.stations[0]).toMatchObject({ name: "仮駅", position: { x: 80, y: 0 } });
-    expect(state.stations[0].stopPoints[0]).toMatchObject({ trackId: "track-1", startDistanceM: 40, endDistanceM: 120, startPosition: { x: 40, y: 0 }, endPosition: { x: 120, y: 0 }, direction: "both" });
+    expect(state.stations[0].sections[0]).toMatchObject({ trackId: "track-1", startM: 40, endM: 120 });
     state = executeCommand(state, { type: "station.extend", stationId: "station-1", trackId: "track-1", position: { x: 160, y: 4 } }).state;
-    expect(state.stations[0].stopPoints[0].endDistanceM).toBe(160);
+    expect(state.stations[0].sections[0].endM).toBe(160);
     state = executeCommand(state, { type: "station.rename", stationId: "station-1", name: "中央" }).state;
     expect(state.stations[0].name).toBe("中央");
     state = executeCommand(state, { type: "station.delete", stationId: "station-1" }).state;
@@ -345,8 +347,8 @@ describe("free map", () => {
   it("束の一本で指定した駅範囲を束全体へ設定する", () => {
     let state = executeCommand(createInitialState(), { type: "track.create", geometry: "straight", trackCount: 3, points: [{ x: 0, y: 0 }, { x: 200, y: 0 }] }).state;
     state = executeCommand(state, { type: "station.createRange", name: "束駅", trackId: "track-2", startPosition: { x: 40, y: 0 }, endPosition: { x: 120, y: 0 }, includeTrackGroup: true }).state;
-    expect(state.stations[0].stopPoints.map((stopPoint) => stopPoint.trackId)).toEqual(["track-1", "track-2", "track-3"]);
-    expect(state.stations[0].stopPoints.every((stopPoint) => stopPoint.startDistanceM === 40 && stopPoint.endDistanceM === 120)).toBe(true);
+    expect(state.stations[0].sections.map((stopPoint) => stopPoint.trackId)).toEqual(["track-1", "track-2", "track-3"]);
+    expect(state.stations[0].sections.every((stopPoint) => stopPoint.startM === 40 && stopPoint.endM === 120)).toBe(true);
   });
 
   it("複数駅を統合し、同じ線路の範囲を外端までまとめる", () => {
@@ -357,10 +359,10 @@ describe("free map", () => {
     state = executeCommand(state, { type: "station.merge", stationIds: ["station-1", "station-2", "station-3"] }).state;
     expect(state.stations).toHaveLength(1);
     expect(state.stations[0].name).toBe("中央");
-    expect(state.stations[0].stopPoints).toHaveLength(2);
-    const mergedStop = state.stations[0].stopPoints.find((stopPoint) => stopPoint.trackId === "track-1");
-    expect(mergedStop?.startDistanceM).toBeCloseTo(20);
-    expect(mergedStop?.endDistanceM).toBeCloseTo(110);
+    expect(state.stations[0].sections).toHaveLength(2);
+    const mergedStop = state.stations[0].sections.find((stopPoint) => stopPoint.trackId === "track-1");
+    expect(mergedStop?.startM).toBeCloseTo(20);
+    expect(mergedStop?.endM).toBeCloseTo(110);
   });
 
   it("同一点だけの駅範囲を拒否する", () => {
@@ -448,5 +450,43 @@ describe("free map", () => {
     expect(connector.endConnection?.trackId).toBe("track-2");
     expect(connector.engineering.builtMinimumRadiusM).not.toBeNull();
     expect(connector.engineering.builtMinimumRadiusM).toBeGreaterThan(50);
+  });
+});
+describe("ドラッグの範囲選択", () => {
+  /** 画面座標＝世界座標として判定する（回転・倍率の影響は`worldToScreen`側の責任）。 */
+  const identity = (point: { x: number; y: number }) => point;
+  function fixture() {
+    let state = createInitialState();
+    // 2本の平行な線路と、片方に停車場を1つ。
+    for (const y of [0, 500]) state = executeCommand(state, { type: "track.create", geometry: "straight", points: [{ x: 0, y }, { x: 1000, y }] }).state;
+    return executeCommand(state, { type: "station.createRange", name: "駅", trackId: "track-1", startPosition: { x: 100, y: 0 }, endPosition: { x: 300, y: 0 } }).state;
+  }
+
+  it("矩形に掛かった線路と停車場だけを返す", () => {
+    const state = fixture();
+    const found = selectWithinBox(state, normalizeBox({ x: 50, y: -50 }, { x: 400, y: 50 }), identity);
+    expect(found.trackIds).toEqual(["track-1"]);
+    expect(found.stationIds).toHaveLength(1);
+    const far = selectWithinBox(state, normalizeBox({ x: 50, y: 200 }, { x: 400, y: 300 }), identity);
+    expect(far).toEqual({ trackIds: [], stationIds: [] });
+  });
+
+  it("端が矩形の外でも横切っていれば線路を選ぶ", () => {
+    const state = fixture();
+    // 線路は x=0..1000。真ん中だけを囲む小さな矩形でも選ぶ。
+    const found = selectWithinBox(state, normalizeBox({ x: 480, y: -20 }, { x: 520, y: 20 }), identity);
+    expect(found.trackIds).toEqual(["track-1"]);
+    expect(found.stationIds).toEqual([]);
+  });
+
+  it("両方の線路を囲めば両方選ぶ", () => {
+    const state = fixture();
+    const found = selectWithinBox(state, normalizeBox({ x: -10, y: -10 }, { x: 1010, y: 510 }), identity);
+    expect(found.trackIds).toEqual(["track-1", "track-2"]);
+    expect(found.stationIds).toHaveLength(1);
+  });
+
+  it("押した向きに関わらず同じ矩形になる", () => {
+    expect(normalizeBox({ x: 400, y: 50 }, { x: 50, y: -50 })).toEqual({ left: 50, top: -50, right: 400, bottom: 50 });
   });
 });

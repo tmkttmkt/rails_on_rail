@@ -1,3 +1,4 @@
+import { resolveStop } from "../src/simulation/stopPosition";
 import { describe, expect, it } from "vitest";
 import { executeCommand } from "../src/simulation/commands";
 import { createInitialState } from "../src/simulation/model";
@@ -78,7 +79,7 @@ describe("マップの保存と読込", () => {
       }],
     };
     const migrated = parseMapState(JSON.stringify(legacy));
-    expect(migrated.version).toBe(15);
+    expect(migrated.version).toBe(25);
     expect(migrated.tracks).toHaveLength(2);
     expect(migrated.trackGroups[0].trackIds).toEqual(["track-1", "track-2"]);
   });
@@ -92,7 +93,7 @@ describe("マップの保存と読込", () => {
     delete legacy.nextJunctionId;
     delete legacy.tracks[1].startConnection.junctionId;
     const migrated = parseMapState(JSON.stringify(legacy));
-    expect(migrated.version).toBe(15);
+    expect(migrated.version).toBe(25);
     expect(migrated.junctions[0].ports.map((port) => port.location)).toEqual(["start", "interior"]);
   });
 
@@ -102,7 +103,7 @@ describe("マップの保存と読込", () => {
     delete legacy.stations;
     delete legacy.nextStationId;
     const migrated = parseMapState(JSON.stringify(legacy));
-    expect(migrated.version).toBe(15);
+    expect(migrated.version).toBe(25);
     expect(migrated.stations).toEqual([]);
     expect(migrated.nextStationId).toBe(1);
   });
@@ -112,10 +113,12 @@ describe("マップの保存と読込", () => {
     state = executeCommand(state, { type: "station.createRange", name: "旧駅", trackId: "track-1", startPosition: { x: 20, y: 0 }, endPosition: { x: 80, y: 0 } }).state;
     const legacy = structuredClone(state) as any;
     legacy.version = 4;
-    legacy.stations[0].stopPoints[0] = { trackId: "track-1", distanceM: 50, position: { x: 50, y: 0 }, direction: "both" };
+    // v4当時の停車地点は中心距離だけを持っていた。
+    legacy.stations[0].stopPoints = [{ trackId: "track-1", distanceM: 50, position: { x: 50, y: 0 }, direction: "both" }];
+    delete legacy.stations[0].sections;
     const migrated = parseMapState(JSON.stringify(legacy));
-    expect(migrated.version).toBe(15);
-    expect(migrated.stations[0].stopPoints[0]).toMatchObject({ startDistanceM: 0, endDistanceM: 110 });
+    expect(migrated.version).toBe(25);
+    expect(migrated.stations[0].sections[0]).toMatchObject({ startM: 0, endM: 110 });
   });
 
   it("version 5の中心・駅長を開始・終了範囲へ移行する", () => {
@@ -123,10 +126,12 @@ describe("マップの保存と読込", () => {
     state = executeCommand(state, { type: "station.createRange", name: "旧駅", trackId: "track-1", startPosition: { x: 60, y: 0 }, endPosition: { x: 140, y: 0 } }).state;
     const legacy = structuredClone(state) as any;
     legacy.version = 5;
-    legacy.stations[0].stopPoints[0] = { trackId: "track-1", distanceM: 100, lengthM: 80, position: { x: 100, y: 0 }, direction: "both" };
+    // v5当時は中心距離と駅長を持っていた。
+    legacy.stations[0].stopPoints = [{ trackId: "track-1", distanceM: 100, lengthM: 80, position: { x: 100, y: 0 }, direction: "both" }];
+    delete legacy.stations[0].sections;
     const migrated = parseMapState(JSON.stringify(legacy));
-    expect(migrated.version).toBe(15);
-    expect(migrated.stations[0].stopPoints[0]).toMatchObject({ startDistanceM: 60, endDistanceM: 140 });
+    expect(migrated.version).toBe(25);
+    expect(migrated.stations[0].sections[0]).toMatchObject({ startM: 60, endM: 140 });
   });
 
   it("version 6へ空の運行状態を補ってversion 11へ移行する", () => {
@@ -137,8 +142,8 @@ describe("マップの保存と読込", () => {
     delete legacy.nextRouteId;
     delete legacy.nextOperatingTrainId;
     const migrated = parseMapState(JSON.stringify(legacy));
-    expect(migrated.version).toBe(15);
-    expect(migrated.routes).toEqual({});
+    expect(migrated.version).toBe(25);
+    expect(migrated.operations).toEqual({});
     expect(migrated.operatingTrains).toEqual([]);
   });
 
@@ -147,7 +152,7 @@ describe("マップの保存と読込", () => {
     legacy.version = 7;
     delete legacy.clock;
     const migrated = parseMapState(JSON.stringify(legacy));
-    expect(migrated.version).toBe(15);
+    expect(migrated.version).toBe(25);
     expect(migrated.clock).toEqual({ currentTimeMs: Date.UTC(1900, 0, 1, 6), paused: true, speedMultiplier: 1 });
   });
 
@@ -162,15 +167,31 @@ describe("マップの保存と読込", () => {
     state = executeCommand(state, { type: "train.dispatch", routeId: "route-1", formationId: fId, name: "旧列車" }).state;
     const legacy = structuredClone(state) as any;
     legacy.version = 8;
+    // v8のセーブは経路を配列、停車範囲を stopPoints で持っていた。
+    legacy.routes = Object.values(state.operations).map((route) => ({
+      ...route,
+      stationIds: route.stops.map((stop) => resolveStop(state, stop).stationId),
+    }));
+    for (const station of legacy.stations) {
+      station.stopPoints = station.sections.map((section: any) => ({
+        trackId: section.trackId,
+        startDistanceM: section.startM,
+        endDistanceM: section.endM,
+        startPosition: { x: section.startM, y: 0 },
+        endPosition: { x: section.endM, y: 0 },
+        direction: "both",
+      }));
+      delete station.sections;
+    }
     expect(legacy.operatingTrains).toHaveLength(1);
 
     const migrated = parseMapState(JSON.stringify(legacy));
-    expect(migrated.version).toBe(15);
+    expect(migrated.version).toBe(25);
     expect(migrated.operatingTrains).toEqual([]);
     expect(migrated.fleet).toEqual({ operatorClasses: [], vehicleUnits: [], formations: [], trains: [] });
     expect(migrated.vehiclePlacements).toEqual([]);
     expect((migrated as any).dispatchReservations).toBeUndefined();
-    expect(Object.keys(migrated.routes)).toHaveLength(1);
+    expect(Object.keys(migrated.operations)).toHaveLength(1);
     expect(migrated.stations).toHaveLength(2);
   });
 
@@ -196,8 +217,8 @@ describe("マップの保存と読込", () => {
     state = executeCommand(state, { type: "fleet.formation.place", formationId: fId, stationId: "station-1", trackId: "track-1", distanceM: 20 }).state;
     state = executeCommand(state, { type: "train.dispatch", routeId: "route-1", formationId: fId, name: "試運転" }).state;
     const restored = parseMapState(serializeMapState(state));
-    expect(Object.values(restored.routes)[0]).toMatchObject({ name: "試験線" });
-    expect(restored.operatingTrains[0]).toMatchObject({ formationId: fId, routeId: "route-1" });
+    expect(Object.values(restored.operations)[0]).toMatchObject({ name: "試験線" });
+    expect(restored.operatingTrains[0]).toMatchObject({ formationId: fId, operationId: "route-1" });
   });
 
   it("重複所属や参照切れなどの不正な車両関連セーブを拒否する", () => {

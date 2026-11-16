@@ -81,7 +81,7 @@ run({ type: "route.create", name: "貨物 山上貨物→東野", stationIds: [s
 
 const createdAt = "2026-08-11T00:00:00.000Z";
 const save = createSaveFile("蒸気機関車運用試験線", state, createdAt, createdAt);
-for (const route of state.routes) {
+for (const route of Object.values(state.operations)) {
   let verification = executeCommand(state, { type: "train.dispatch", routeId: route.id, formationId: "steam-test-formation", name: `${route.name} 走破確認`, speedKph: 30, dwellSeconds: 30 }).state;
   for (let step = 0; step < 1_000 && verification.operatingTrains.at(-1)?.state !== "completed"; step += 1) {
     verification = executeCommand(verification, { type: "simulation.tick", elapsedSeconds: 60 }).state;
@@ -94,4 +94,4 @@ fs.mkdirSync(path.dirname(output), { recursive: true });
 fs.writeFileSync(output, serializeSaveFile(save));
 parseSaveFile(fs.readFileSync(output, "utf8"));
 console.log(`Generated ${output}`);
-console.log(`tracks=${state.tracks.length} stations=${state.stations.length} routes=${state.routes.length} verifiedRoutes=${state.routes.length}`);
+console.log(`tracks=${state.tracks.length} stations=${state.stations.length} routes=${Object.keys(state.operations).length} verifiedRoutes=${Object.keys(state.operations).length}`);

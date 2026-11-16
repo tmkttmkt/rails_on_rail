@@ -1,4 +1,13 @@
-import { validateStationAreas } from "./stationAreas";
+import { validateVehicleRows } from "./vehicleRows";
+import { validateProcurement } from "./procurement";
+import { validateCoupledRuntime } from "./coupledRuntime";
+import { validateOperatingFormations } from "./operatingFormation";
+import { validateOperationParts } from "./operationParts";
+import { getRuntimeFormation } from "./fleet";
+import { importMembership, validateSystemLines } from "./serviceMembership";
+import { assignSectionIds, mergeRanges, placeCenterPosition, validateStationPlaces } from "./stationPlaces";
+import { findSection, validateStopRules } from "./stopPosition";
+import { validateSpecialFacilities } from "./specialFacilities";
 import { validateFacilityTrial } from "./facilities";
 import { trackCatalog } from "../data/trackCatalog";
 import { vehicleCatalog } from "../data/vehicleCatalog";
@@ -11,12 +20,11 @@ import {
   type MapState,
   type Point,
   type Track,
-  STATION_KINDS,
-  FACILITY_USES,
   TRACK_KINDS,
   type VehiclePlacement,
 } from "./model";
-import { formatServiceDateUtc, getAbsoluteTimeSeconds } from "./serviceModel";
+import { validatePlannedStops, validateServiceCalendar } from "./operationSchedule";
+import { formatServiceDateUtc } from "./serviceModel";
 
 export interface SaveMetadata { name: string; createdAt: string; updatedAt: string }
 export interface SaveFile { formatVersion: 1; metadata: SaveMetadata; state: MapState }
@@ -93,7 +101,16 @@ function coerceMapState(value: unknown): MapState {
   if (value.version === 12) return normalizeVersion12(value);
   if (value.version === 13) return normalizeVersion13(value);
   if (value.version === 14) return normalizeVersion14(value);
-  if (value.version === 15) { validateMapState(value); return structuredClone(value) as MapState; }
+  if (value.version === 15) return normalizeVersion15(value);
+  if (value.version === 16) return normalizeVersion16(value);
+  if (value.version === 17) return normalizeVersion17(value);
+  if (value.version === 18) return normalizeVersion18(value);
+  if (value.version === 19) return normalizeVersion19(value);
+  if (value.version === 20) return normalizeVersion20(value);
+  if (value.version === 21) return normalizeVersion21(value);
+  if (value.version === 22) return normalizeVersion22(value);
+  if (value.version === 23) return normalizeVersion23(value);
+  if (value.version === 24) return normalizeVersion24(value);
   validateMapState(value);
   return structuredClone(value);
 }
@@ -101,16 +118,16 @@ function coerceMapState(value: unknown): MapState {
 export function validateMapState(value: unknown): asserts value is MapState {
   if (!isRecord(value)) throw new Error("セーブデータの形式が正しくありません");
   if (value.yard !== undefined) validateYard(value as unknown as MapState);
-  if (value.version !== 15) throw new Error(`対応していないセーブ形式です: ${String(value.version)}`);
+  if (value.version !== 25) throw new Error(`対応していないセーブ形式です: ${String(value.version)}`);
+  if ("turnouts" in value || "nextTurnoutId" in value) throw new Error("分岐器は接続点の種類として保存してください");
   if (!isRecord(value.clock) || !Number.isSafeInteger(value.clock.currentTimeMs) || Math.abs(value.clock.currentTimeMs as number) > 8_640_000_000_000_000 || typeof value.clock.paused !== "boolean" || !(SIMULATION_SPEEDS as readonly unknown[]).includes(value.clock.speedMultiplier)) throw new Error("ゲーム内時計が正しくありません");
   if (!Number.isInteger(value.nextTrackId) || (value.nextTrackId as number) < 1) throw new Error("次の線路IDが正しくありません");
   if (!Number.isInteger(value.nextTrackGroupId) || (value.nextTrackGroupId as number) < 1) throw new Error("次の線路群IDが正しくありません");
   if (!Number.isInteger(value.nextJunctionId) || (value.nextJunctionId as number) < 1) throw new Error("次の接続点IDが正しくありません");
-  if (!Number.isInteger(value.nextTurnoutId) || (value.nextTurnoutId as number) < 1) throw new Error("次の転てつ器IDが正しくありません");
   if (!Number.isInteger(value.nextStationId) || (value.nextStationId as number) < 1) throw new Error("次の駅IDが正しくありません");
   if (!Number.isInteger(value.nextLineId) || (value.nextLineId as number) < 1) throw new Error("次の路線IDが正しくありません");
   if (!Number.isInteger(value.nextServiceSystemId) || (value.nextServiceSystemId as number) < 1) throw new Error("次の系統IDが正しくありません");
-  if (!Number.isInteger(value.nextRouteId) || (value.nextRouteId as number) < 1) throw new Error("次の経路IDが正しくありません");
+  if ("routes" in value || "nextRouteId" in value) throw new Error("経路は運行へ統合してください");
   if (!Number.isInteger(value.nextOperationId) || (value.nextOperationId as number) < 1) throw new Error("次の運行IDが正しくありません");
   if (!Number.isInteger(value.nextVehicleDutyId) || (value.nextVehicleDutyId as number) < 1) throw new Error("次の運用IDが正しくありません");
   if (!Number.isInteger(value.nextVehicleDutyExecutionId) || (value.nextVehicleDutyExecutionId as number) < 1) throw new Error("次の運用実施IDが正しくありません");
@@ -120,16 +137,18 @@ export function validateMapState(value: unknown): asserts value is MapState {
   if (!Number.isInteger(value.nextVehicleUnitId) || (value.nextVehicleUnitId as number) < 1) throw new Error("次の車両個体IDが正しくありません");
   if (!Number.isInteger(value.nextFormationId) || (value.nextFormationId as number) < 1) throw new Error("次の編成IDが正しくありません");
 
-  if (!Array.isArray(value.tracks) || !Array.isArray(value.trackGroups) || !Array.isArray(value.junctions) || !Array.isArray(value.turnouts) || !Array.isArray(value.stations) || !Array.isArray(value.operatingTrains)) throw new Error("地図または運行の一覧がありません");
+  if (!Array.isArray(value.tracks) || !Array.isArray(value.trackGroups) || !Array.isArray(value.junctions) || !Array.isArray(value.stations) || !Array.isArray(value.operatingTrains)) throw new Error("地図または運行の一覧がありません");
   if (!isRecord(value.fleet) || !Array.isArray(value.fleet.operatorClasses) || !Array.isArray(value.fleet.vehicleUnits) || !Array.isArray(value.fleet.formations) || !Array.isArray(value.fleet.trains)) throw new Error("車両状態が正しくありません");
   if (!Array.isArray(value.vehiclePlacements)) throw new Error("車両配置の一覧がありません");
-  if (!isRecord(value.lines) || !isRecord(value.serviceSystems) || !isRecord(value.routes) || !isRecord(value.operations) || !isRecord(value.vehicleDuties) || !isRecord(value.vehicleDutyExecutions) || !isRecord(value.operationExecutions)) throw new Error("路線・系統・運行モデルの構造が正しくありません");
+  if (!isRecord(value.lines) || !isRecord(value.serviceSystems) || !isRecord(value.operations) || !isRecord(value.vehicleDuties) || !isRecord(value.vehicleDutyExecutions) || !isRecord(value.operationExecutions)) throw new Error("路線・系統・運行モデルの構造が正しくありません");
 
   const ids = new Set<string>();
   for (const item of value.tracks) validateTrack(item, ids);
   const junctionIds = new Set<string>();
   for (const junction of value.junctions) {
     if (!isRecord(junction) || typeof junction.id !== "string" || junctionIds.has(junction.id) || !isPoint(junction.position) || !Array.isArray(junction.ports) || junction.ports.length < 2) throw new Error("接続点が正しくありません");
+    if (!["joint", "turnout"].includes(junction.kind)) throw new Error("接続点の種類が正しくありません");
+    if (junction.kind === "joint" && ["typeId", "throughTrackId", "divergingTrackId", "side"].some((key) => key in junction)) throw new Error("継目に分岐器情報は保存できません");
     junctionIds.add(junction.id);
     const portTrackIds = new Set<string>();
     for (const port of junction.ports) {
@@ -138,19 +157,16 @@ export function validateMapState(value: unknown): asserts value is MapState {
       portTrackIds.add(port.trackId);
     }
   }
-  const turnoutIds = new Set<string>();
-  for (const turnout of value.turnouts) {
+  for (const turnout of value.junctions.filter((j: any) => j.kind === "turnout")) {
     if (!isRecord(turnout) || typeof turnout.id !== "string" || turnout.id.length === 0) throw new Error("転てつ器IDが正しくありません");
-    if (turnoutIds.has(turnout.id)) throw new Error(`転てつ器IDが重複しています: ${turnout.id}`);
-    turnoutIds.add(turnout.id);
-    if (typeof turnout.junctionId !== "string" || !junctionIds.has(turnout.junctionId)) throw new Error(`${turnout.id}の接続点が存在しません`);
     if (typeof turnout.throughTrackId !== "string" || !ids.has(turnout.throughTrackId)) throw new Error(`${turnout.id}の直進側線路が存在しません`);
     if (typeof turnout.divergingTrackId !== "string" || !ids.has(turnout.divergingTrackId)) throw new Error(`${turnout.id}の分岐側線路が存在しません`);
     if (turnout.throughTrackId === turnout.divergingTrackId) throw new Error(`${turnout.id}の直進側と分岐側が同じ線路です`);
     if (turnout.side !== "left" && turnout.side !== "right") throw new Error(`${turnout.id}の分岐方向が正しくありません`);
     if (typeof turnout.typeId !== "string") throw new Error(`${turnout.id}の転てつ器形式が正しくありません`);
     trackCatalog.getTurnoutType(turnout.typeId);
-    const junction = value.junctions.find((candidate: any) => candidate.id === turnout.junctionId);
+    if (turnout.note !== undefined && typeof turnout.note !== "string") throw new Error("分岐器の注記が正しくありません");
+    const junction = turnout;
     for (const trackId of [turnout.throughTrackId, turnout.divergingTrackId]) {
       if (!junction.ports.some((port: any) => port.trackId === trackId)) throw new Error(`${turnout.id}の接続点に${trackId}が参加していません`);
     }
@@ -179,25 +195,26 @@ export function validateMapState(value: unknown): asserts value is MapState {
   const stationIds = new Set<string>();
   const allStopPointIds = new Set<string>();
   for (const station of value.stations) {
-    if (!isRecord(station) || typeof station.id !== "string" || stationIds.has(station.id) || typeof station.name !== "string" || station.name.trim().length < 1 || station.name.length > 60 || !isPoint(station.position) || !Array.isArray(station.stopPoints)) throw new Error("駅が正しくありません");
-    if (station.unresolvedReason !== undefined && (typeof station.unresolvedReason !== "string" || !station.unresolvedReason.trim() || station.unresolvedReason.length > 1000 || station.kind !== "station")) throw new Error("未確定駅の理由が正しくありません");
-    if (!station.stopPoints.length && !station.unresolvedReason) throw new Error("駅の停車範囲または未確定理由が必要です");
-    if (!STATION_KINDS.includes(station.kind as never)) throw new Error(`${station.id}の停車場種類が正しくありません`);
-    if (station.facilityUse !== undefined && (!(FACILITY_USES as readonly unknown[]).includes(station.facilityUse) || station.kind === "station")) throw new Error("施設用途が正しくありません");
+    if (!isRecord(station) || typeof station.id !== "string" || stationIds.has(station.id) || typeof station.name !== "string" || station.name.trim().length < 1 || station.name.length > 60 || !isPoint(station.position) || !Array.isArray(station.sections)) throw new Error("駅が正しくありません");
+    if (station.unresolvedReason !== undefined && (typeof station.unresolvedReason !== "string" || !station.unresolvedReason.trim() || station.unresolvedReason.length > 1000 || station.role !== "platform")) throw new Error("未確定駅の理由が正しくありません");
+    // 所有区間はあるが止められる区間が取れない停車場を許す。範囲の代用は作らない。
+    if (!station.sections.length && !station.unresolvedReason) throw new Error("停車場には停車区間か未確定理由が必要です");
     stationIds.add(station.id);
     const trackRanges = new Map<string, { start: number; end: number }[]>();
-    for (const stopPoint of station.stopPoints) {
-      if (!isRecord(stopPoint) || typeof stopPoint.id !== "string" || typeof stopPoint.trackId !== "string" || !ids.has(stopPoint.trackId) || !isFiniteNumber(stopPoint.startDistanceM) || stopPoint.startDistanceM < 0 || !isFiniteNumber(stopPoint.endDistanceM) || stopPoint.endDistanceM <= stopPoint.startDistanceM || !isPoint(stopPoint.startPosition) || !isPoint(stopPoint.endPosition) || stopPoint.direction !== "both") throw new Error(`${station.id}の停車地点が正しくありません`);
-      const ranges = trackRanges.get(stopPoint.trackId) ?? [];
-      if (ranges.some((r) => Math.min(r.end, stopPoint.endDistanceM as number) > Math.max(r.start, stopPoint.startDistanceM as number) + 0.001)) throw new Error(`${station.id}に同じ線路の停車範囲が重複しています`);
-      if (allStopPointIds.has(stopPoint.id)) throw new Error(`停車地点IDが重複しています: ${stopPoint.id}`);
-      ranges.push({ start: stopPoint.startDistanceM, end: stopPoint.endDistanceM }); trackRanges.set(stopPoint.trackId, ranges);
-      allStopPointIds.add(stopPoint.id);
-      const track = (value.tracks as Track[]).find((item) => item.id === stopPoint.trackId)!;
-      if (stopPoint.endDistanceM > analyzeLine(sampleTrack(track)).lengthM + 0.001) throw new Error(`${station.id}の停車地点距離が線路長を超えています`);
+    for (const section of station.sections) {
+      if (!isRecord(section) || typeof section.id !== "string" || typeof section.trackId !== "string" || !ids.has(section.trackId) || !isFiniteNumber(section.startM) || section.startM < 0 || !isFiniteNumber(section.endM) || section.endM <= section.startM) throw new Error(`${station.id}の停車区間が正しくありません`);
+      const ranges = trackRanges.get(section.trackId) ?? [];
+      if (ranges.some((r) => Math.min(r.end, section.endM as number) > Math.max(r.start, section.startM as number) + 0.001)) throw new Error(`${station.id}に同じ線路の停車区間が重複しています`);
+      if (allStopPointIds.has(section.id)) throw new Error(`停車区間IDが重複しています: ${section.id}`);
+      ranges.push({ start: section.startM, end: section.endM }); trackRanges.set(section.trackId, ranges);
+      allStopPointIds.add(section.id);
+      validateStopRules(value as MapState, section as any);
+      const track = (value.tracks as Track[]).find((item) => item.id === section.trackId)!;
+      if (section.endM > analyzeLine(sampleTrack(track)).lengthM + 0.001) throw new Error(`${station.id}の停車区間が線路長を超えています`);
     }
   }
-  validateStationAreas(value as unknown as MapState);
+  validateStationPlaces(value as unknown as MapState);
+  validateSpecialFacilities(value as unknown as MapState);
   validateFacilityTrial(value as unknown as MapState);
   assertNextIdIsUnused(value.nextTrackId as number, ids, "track-", "次の線路ID");
   assertNextIdIsUnused(value.nextTrackGroupId as number, groupIds, "track-group-", "次の線路群ID");
@@ -239,6 +256,7 @@ export function validateMapState(value: unknown): asserts value is MapState {
     if (!isRecord(formation) || typeof formation.id !== "string" || typeof formation.name !== "string" || !Array.isArray(formation.vehicles) || !Array.isArray(formation.warnings)) throw new Error("編成が正しくありません");
     if (formationIds.has(formation.id)) throw new Error(`編成IDが重複しています: ${formation.id}`);
     formationIds.add(formation.id);
+    if(formation.compositionPolicy!==undefined&&!["fixed","reconfigurable"].includes(formation.compositionPolicy))throw new Error("管理編成の固定方針が不正です");
     for (const v of formation.vehicles) {
       if (!isRecord(v) || typeof v.vehicleId !== "string" || !["forward", "reversed"].includes(v.orientation)) throw new Error("編成内車両が正しくありません");
       if (!vehicleUnitIds.has(v.vehicleId)) throw new Error(`編成内車両が存在しません: ${v.vehicleId}`);
@@ -251,10 +269,15 @@ export function validateMapState(value: unknown): asserts value is MapState {
   assertNextIdIsUnused(value.nextVehicleUnitId as number, vehicleUnitIds, "vehicle-", "次の車両個体ID");
   assertNextIdIsUnused(value.nextFormationId as number, formationIds, "formation-", "次の編成ID");
 
+  validateOperatingFormations(value as MapState);
+  for (const group of value.fleet.trains) if (group.coreFormationId || group.coreVehicleId) formationIds.add(group.id);
+
+  for (const id of vehicleUnitIds) formationIds.add(id);
+
   // Validate Line, ServiceSystem, Route, Operation, VehicleDuty, VehicleDutyExecution, OperationExecution
   const lineIds = new Set(Object.keys(value.lines));
   const serviceSystemIds = new Set(Object.keys(value.serviceSystems));
-  const routeIds = new Set(Object.keys(value.routes));
+  const routeIds = new Set(Object.keys(value.operations));
   const operationIds = new Set(Object.keys(value.operations));
   const vehicleDutyIds = new Set(Object.keys(value.vehicleDuties));
 
@@ -265,18 +288,22 @@ export function validateMapState(value: unknown): asserts value is MapState {
   }
 
   for (const [sysId, sys] of Object.entries(value.serviceSystems)) {
-    if (!isRecord(sys) || sys.id !== sysId || typeof sys.name !== "string" || typeof sys.lineId !== "string" || !lineIds.has(sys.lineId) || !Number.isFinite(sys.displayOrder)) {
+    if (!isRecord(sys) || sys.id !== sysId || typeof sys.name !== "string" || "lineId" in sys || !Number.isFinite(sys.displayOrder)) {
       throw new Error(`系統 ${sysId} の情報が正しくありません`);
     }
+    validateSystemLines(sys.lineIds, value.lines as MapState["lines"]);
+    if (sys.legacyConditionSystemIds !== undefined && (!Array.isArray(sys.legacyConditionSystemIds) || sys.legacyConditionSystemIds.some((id: unknown) => typeof id !== "string" || !serviceSystemIds.has(id)))) throw new Error("移行元の停止位置条件系統がありません");
   }
 
-  for (const [routeId, route] of Object.entries(value.routes)) {
+  for (const [routeId, route] of Object.entries(value.operations)) {
     if (!isRecord(route) || route.id !== routeId || typeof route.name !== "string" || typeof route.directionName !== "string" || !Array.isArray(route.stops) || !Array.isArray(route.legs)) {
       throw new Error(`経路 ${routeId} の構造が正しくありません`);
     }
+    if ("couplings" in route) throw new Error("展開した併結区間は保存できません");
+    if ("stationIds" in route) throw new Error("経路の停車場は停車区間から取得してください");
     const stopIds = new Set<string>();
     for (const stop of route.stops) {
-      if (!isRecord(stop) || typeof stop.id !== "string" || stopIds.has(stop.id) || !Number.isInteger(stop.sequence) || !stationIds.has(stop.stationId) || !ids.has(stop.trackId) || !["stop", "pass"].includes(stop.commercialType)) {
+      if (!isRecord(stop) || typeof stop.id !== "string" || stopIds.has(stop.id) || !Number.isInteger(stop.sequence) || typeof stop.sectionId !== "string" || !allStopPointIds.has(stop.sectionId) || ["stationId", "trackId", "distanceM"].some((key) => key in stop) || !["stop", "pass"].includes(stop.commercialType)) {
         throw new Error(`経路 ${routeId} の停車地点情報が正しくありません`);
       }
       stopIds.add(stop.id);
@@ -292,48 +319,23 @@ export function validateMapState(value: unknown): asserts value is MapState {
   }
 
   for (const [opId, op] of Object.entries(value.operations)) {
-    if (!isRecord(op) || op.id !== opId || typeof op.name !== "string" || (op.routeId !== undefined && (typeof op.routeId !== "string" || !routeIds.has(op.routeId))) || !isRecord(op.calendar) || !Array.isArray(op.stopTimes)) {
+    if (!isRecord(op) || op.id !== opId || typeof op.name !== "string" || !isRecord(op.calendar) || !Array.isArray(op.stops) || !Array.isArray(op.legs) || "routeId" in op || "stopTimes" in op) {
       throw new Error(`運行 ${opId} の構造が正しくありません`);
     }
-    if (op.routeId === undefined) {
-      if (op.stopTimes.length !== 0) throw new Error(`経路未設定の運行 ${opId} に停車時刻が設定されています`);
-      continue;
-    }
-    const route = value.routes[op.routeId];
-    const routeStopIds = new Set(route.stops.map((s: any) => s.id));
-    let prevSec = -1;
-    for (const st of op.stopTimes) {
-      if (!isRecord(st) || typeof st.routeStopId !== "string" || !routeStopIds.has(st.routeStopId) || !Number.isInteger(st.dayOffset) || st.dayOffset < 0) {
-        throw new Error(`運行 ${opId} の停車時刻情報が正しくありません`);
-      }
-      const curSec = getAbsoluteTimeSeconds(st.departureTime || st.arrivalTime, st.dayOffset);
-      if (curSec < prevSec) {
-        throw new Error(`運行 ${opId} の着発時刻順が不正です`);
-      }
-      prevSec = curSec;
-    }
-    if (op.lineAssignments !== undefined) {
-      if (!Array.isArray(op.lineAssignments)) {
-        throw new Error(`運行 ${opId} の路線所属情報が正しくありません`);
-      }
-      const seenOpLines = new Set<string>();
-      for (const a of op.lineAssignments) {
-        if (!isRecord(a) || typeof a.lineId !== "string" || !lineIds.has(a.lineId) || seenOpLines.has(a.lineId)) {
-          throw new Error(`運行 ${opId} の所属路線情報が正しくありません`);
-        }
-        seenOpLines.add(a.lineId);
-        if (a.serviceSystemId !== undefined) {
-          if (typeof a.serviceSystemId !== "string" || !serviceSystemIds.has(a.serviceSystemId)) {
-            throw new Error(`運行 ${opId} の所属系統情報が存在しません: ${a.serviceSystemId}`);
-          }
-          const sys = value.serviceSystems[a.serviceSystemId];
-          if (sys.lineId !== a.lineId) {
-            throw new Error(`運行 ${opId} の所属系統と親路線が一致しません`);
-          }
-        }
-      }
-    }
+    validateServiceCalendar(op.calendar as any);
+    if (op.parts === undefined) validatePlannedStops(op.stops, op.requiresReview === true && op.status === "invalid");
+    if (op.legs.length !== (op.parts !== undefined ? 0 : Math.max(0, op.stops.length - 1))) throw new Error("停車予定と走行区間の件数が一致しません");
+    op.stops.forEach((st: any, i: number) => {
+      if (st.sequence !== i + 1 || !Number.isInteger(st.dayOffset) || st.dayOffset < 0 || "routeStopId" in st) throw new Error("停車予定の順序・日跨ぎが不正です");
+    });
+    op.legs.forEach((leg: any, i: number) => {
+      if (leg.fromStopSequence !== i + 1 || leg.toStopSequence !== i + 2) throw new Error("走行区間の順序が不正です");
+    });
+    if ("lineAssignments" in op) throw new Error("所属指定は廃止されました");
+    if (op.serviceSystemId !== undefined && (typeof op.serviceSystemId !== "string" || !serviceSystemIds.has(op.serviceSystemId))) throw new Error("運行の所属系統がありません");
   }
+
+  validateOperationParts(value as MapState);
 
   for (const [dutyId, duty] of Object.entries(value.vehicleDuties)) {
     if (!isRecord(duty) || duty.id !== dutyId || typeof duty.name !== "string" || !Array.isArray(duty.assignments)) {
@@ -366,7 +368,7 @@ export function validateMapState(value: unknown): asserts value is MapState {
 
   assertNextIdIsUnused(value.nextLineId as number, lineIds, "line-", "次の路線ID");
   assertNextIdIsUnused(value.nextServiceSystemId as number, serviceSystemIds, "sys-", "次の系統ID");
-  assertNextIdIsUnused(value.nextRouteId as number, routeIds, "route-", "次の経路ID");
+
   assertNextIdIsUnused(value.nextOperationId as number, operationIds, "op-", "次の運行ID");
   assertNextIdIsUnused(value.nextVehicleDutyId as number, vehicleDutyIds, "duty-", "次の運用ID");
 
@@ -382,12 +384,9 @@ export function validateMapState(value: unknown): asserts value is MapState {
     if (!stationIds.has(placement.stationId)) throw new Error(`配置先の駅が存在しません: ${placement.stationId}`);
     if (!ids.has(placement.trackId)) throw new Error(`配置先の線路が存在しません: ${placement.trackId}`);
     const station = (value.stations as any[]).find((s) => s.id === placement.stationId)!;
-    const stopPoint = station.stopPoints.find((sp: any) => sp.trackId === placement.trackId && placement.centerDistanceM >= sp.startDistanceM - 0.001 && placement.centerDistanceM <= sp.endDistanceM + 0.001);
-    if (!stopPoint) throw new Error(`配置先の駅に指定線路の停車地点がありません: ${placement.stationId}`);
-    if (placement.centerDistanceM < stopPoint.startDistanceM - 0.001 || placement.centerDistanceM > stopPoint.endDistanceM + 0.001) {
-      throw new Error(`配置位置が駅の停車範囲外です: ${placement.stationId}`);
-    }
-    const formation = (value.fleet.formations as any[]).find((f) => f.id === placement.formationId)!;
+    const section = station.sections.find((item: any) => item.trackId === placement.trackId && placement.centerDistanceM >= item.startM - 0.001 && placement.centerDistanceM <= item.endM + 0.001);
+    if (!section) throw new Error(`配置先の駅に指定線路の停車区間がありません: ${placement.stationId}`);
+    const formation = getRuntimeFormation(value.fleet as any, placement.formationId)!;
     if (!Array.isArray(formation.vehicles) || formation.vehicles.length === 0) {
       throw new Error("空の編成は配置できません");
     }
@@ -412,7 +411,7 @@ export function validateMapState(value: unknown): asserts value is MapState {
   const trainIds = new Set<string>();
   const operatingFormationIds = new Set<string>();
   for (const train of value.operatingTrains) {
-    if (!isRecord(train) || typeof train.id !== "string" || trainIds.has(train.id) || typeof train.name !== "string" || typeof train.formationId !== "string" || typeof train.routeId !== "string" || !routeIds.has(train.routeId) || !isFiniteNumber(train.speedKph) || !isFiniteNumber(train.dwellSeconds) || !["running", "dwelling", "completed"].includes(String(train.state)) || !Number.isInteger(train.legIndex) || !Number.isInteger(train.traversalIndex) || !isFiniteNumber(train.distanceOnTraversalM) || !isFiniteNumber(train.remainingDwellSeconds) || !isPoint(train.position)) throw new Error("運行列車が正しくありません");
+    if (!isRecord(train) || typeof train.id !== "string" || trainIds.has(train.id) || typeof train.name !== "string" || typeof train.formationId !== "string" || typeof train.operationId !== "string" || !routeIds.has(train.operationId) || !isFiniteNumber(train.speedKph) || !isFiniteNumber(train.dwellSeconds) || !["running", "dwelling", "completed"].includes(String(train.state)) || !Number.isInteger(train.legIndex) || !Number.isInteger(train.traversalIndex) || !isFiniteNumber(train.distanceOnTraversalM) || !isFiniteNumber(train.remainingDwellSeconds) || !isPoint(train.position)) throw new Error("運行列車が正しくありません");
     if (!formationIds.has(train.formationId)) throw new Error(`運行列車の編成が存在しません: ${train.formationId}`);
     trainIds.add(train.id);
     if (train.state !== "completed") {
@@ -425,6 +424,11 @@ export function validateMapState(value: unknown): asserts value is MapState {
     if (placedFormationIds.has(formationId)) throw new Error(`運行中の編成が配置状態に重複して存在しています: ${formationId}`);
   }
 
+  for(const train of value.operatingTrains)if(train.currentSpeedKph!==undefined&&(!Number.isFinite(train.currentSpeedKph)||train.currentSpeedKph<0))throw new Error("列車の現在速度が不正です");
+
+  validateCoupledRuntime(value as MapState);
+  validateVehicleRows(value as MapState);
+  validateProcurement(value as MapState);
   assertNextIdIsUnused(value.nextOperatingTrainId as number, trainIds, "operating-train-", "次の運行列車ID");
 }
 
@@ -534,7 +538,7 @@ function migrateVersion3(value: Record<string, any>): MapState {
 
 function migrateVersion4(value: Record<string, any>): MapState {
   const state = structuredClone(value);
-  for (const station of state.stations ?? []) station.stopPoints = station.stopPoints.map((stopPoint: any) => ({ ...stopPoint, lengthM: 120 }));
+  for (const station of state.stations ?? []) station.stopPoints = (station.stopPoints ?? []).map((stopPoint: any) => ({ ...stopPoint, lengthM: 120 }));
   state.version = 5;
   return migrateVersion5(state);
 }
@@ -1091,8 +1095,160 @@ function normalizeVersion14(raw: Record<string, any>): MapState {
   state.version = 15;
   state.stationComplexes ??= []; state.stationAreas ??= [];
   state.nextStationComplexId ??= 1; state.nextStationAreaId ??= 1;
-  validateMapState(state);
-  return state as MapState;
+  return normalizeVersion15(state);
+}
+
+// version 16 で停車場を一つの実体へ統合した。v15の「用途領域」は、停車可能な役割なら
+// 所有区間と所属を関連停車場へ移し、通過用の区分は捨てる。旧 kind と facilityUse は role へ畳む。
+const ROLE_FROM_AREA_ROLE: Record<string, string> = { platform: "platform", stabling: "stabling", headshunt: "headshunt", maintenance: "maintenance", workshop: "workshop", unknown: "unknown" };
+const ROLE_FROM_FACILITY_USE: Record<string, string> = { stabling: "stabling", headshunt: "headshunt", maintenance: "maintenance", depot: "workshop", unknown: "unknown" };
+function legacyStationRole(station: Record<string, any>): string {
+  if (station.kind === "station") return "platform";
+  if (station.kind === "signal-box") return "signal-box";
+  return ROLE_FROM_FACILITY_USE[station.facilityUse as string] ?? "unknown";
+}
+function normalizeVersion15(raw: Record<string, any>): MapState {
+  const state: any = structuredClone(raw);
+  state.version = 16;
+  const areas: any[] = Array.isArray(state.stationAreas) ? state.stationAreas : [];
+  const areaByStation = new Map<string, any>();
+  for (const area of areas) if (typeof area?.stationId === "string") areaByStation.set(area.stationId, area);
+
+  for (const station of state.stations ?? []) {
+    const area = areaByStation.get(station.id);
+    station.role = (area && ROLE_FROM_AREA_ROLE[area.role]) || legacyStationRole(station);
+    station.ranges = Array.isArray(area?.ranges)
+      ? structuredClone(area.ranges)
+      : (station.stopPoints ?? []).map((point: any) => ({ trackId: point.trackId, startM: point.startDistanceM, endM: point.endDistanceM }));
+    // この段ではまだv17の形。停車区間への統合はnormalizeVersion18が行う。
+    station.basis = area?.basis ?? (station.role === "platform" ? "source" : "layout");
+    if (typeof area?.complexId === "string") station.complexId = area.complexId;
+    if (area?.note !== undefined) station.note = area.note;
+    delete station.kind; delete station.facilityUse;
+  }
+
+  for (const area of areas) {
+    if (typeof area?.stationId === "string") continue;
+    if (area.role === "throat" || area.role === "transit") continue;
+    // 停車場を作れなかった停車可能役割の領域は、所有区間を保つ停車場へ移す。
+    const station: any = { id: `station-${state.nextStationId++}`, name: area.name, role: ROLE_FROM_AREA_ROLE[area.role] ?? "unknown", position: { x: 0, y: 0 }, ranges: structuredClone(area.ranges), stopPoints: [], basis: area.basis };
+    if (typeof area.complexId === "string") station.complexId = area.complexId;
+    if (area.note !== undefined) station.note = area.note;
+    state.stations.push(station);
+    station.stopPoints = [];
+  }
+  delete state.stationAreas; delete state.nextStationAreaId;
+  return normalizeVersion16(state);
+}
+
+// 通路情報だけを捨て、線路・接続・停車場を維持する。
+function normalizeVersion16(raw: Record<string, any>): MapState {
+  const state = structuredClone(raw);
+  state.version = 17;
+  delete state.stationPassages;
+  delete state.nextStationPassageId;
+  state.specialFacilities = [];
+  state.nextSpecialFacilityId = 1;
+  return normalizeVersion17(state);
+}
+
+/**
+ * v17→v18。旧世代（v10期）の別名 operationRoutes・servicePatterns・stopPatterns・trainRuns と
+ * その採番を保存から落とす。正本は routes・serviceSystems・operationExecutions で、
+ * 別名は v10→v11 移行の時点で中身を失っていた。
+ */
+function normalizeVersion17(raw: Record<string, any>): MapState {
+  const state = structuredClone(raw);
+  state.version = 18;
+  delete state.operationRoutes;
+  delete state.servicePatterns;
+  delete state.stopPatterns;
+  delete state.trainRuns;
+  delete state.nextOperationRouteId;
+  delete state.nextServicePatternId;
+  delete state.nextStopPatternId;
+  delete state.nextTrainRunId;
+  return normalizeVersion18(state);
+}
+
+/**
+ * v18→v19。所有区間 ranges と停車可能区間 stopPoints を停車区間 sections へ統合する。
+ * 止められる範囲は保存しない。経路の停車は stopPointId ではなく停車区間のIDを指す。
+ * 同名の停車場は自動では統合しない。役割・所属が違う場合に潰れるため、取込側で解決する。
+ */
+function normalizeVersion18(raw: Record<string, any>): MapState {
+  const state = structuredClone(raw);
+  state.version = 19;
+  for (const station of state.stations ?? []) {
+    const fromStopPoints = (station.stopPoints ?? []).map((point: any) => ({
+      trackId: point.trackId,
+      startM: point.startDistanceM,
+      endM: point.endDistanceM,
+    }));
+    const ranges = mergeRanges([...(station.ranges ?? []), ...fromStopPoints]);
+    station.sections = assignSectionIds({ id: station.id }, ranges);
+    delete station.ranges;
+    delete station.stopPoints;
+    if (station.sections.length) station.position = placeCenterPosition(state as MapState, station.sections);
+  }
+  for (const route of Object.values<any>(state.routes ?? {})) {
+    for (const stop of route.stops ?? []) {
+      const station = (state.stations ?? []).find((item: any) => item.id === stop.stationId);
+      const onTrack = (station?.sections ?? []).filter((section: any) => section.trackId === stop.trackId);
+      const containing = onTrack.find((section: any) => stop.distanceM >= section.startM - 0.001 && stop.distanceM <= section.endM + 0.001);
+      const section = containing ?? onTrack[0];
+      if (section) stop.sectionId = section.id;
+      delete stop.stopPointId;
+      delete stop.stopPointIndex;
+    }
+  }
+  return normalizeVersion19(state);
+}
+
+/** v19の独立した分岐器を接続点へ統合する。接続点のIDを維持する。 */
+function normalizeVersion19(raw: Record<string, any>): MapState {
+  const state = structuredClone(raw);
+  const assigned = new Set<string>();
+  for (const turnout of state.turnouts ?? []) {
+    const junction = state.junctions?.find((j: any) => j.id === turnout.junctionId);
+    if (!junction || assigned.has(junction.id)) throw new Error("旧分岐器の接続点参照が不正または重複しています");
+    assigned.add(junction.id);
+    Object.assign(junction, { kind: "turnout", typeId: turnout.typeId, throughTrackId: turnout.throughTrackId, divergingTrackId: turnout.divergingTrackId, side: turnout.side });
+  }
+  for (const junction of state.junctions ?? []) {
+    if (assigned.has(junction.id)) continue;
+    const through = junction.ports.find((p: any) => p.location === "interior");
+    if (through) {
+      const branch = junction.ports.find((p: any) => p.trackId !== through.trackId);
+      Object.assign(junction, { kind: "turnout", typeId: "turnout-no18", throughTrackId: through.trackId, divergingTrackId: branch?.trackId, side: "right", note: "旧暗黙分岐からの移行。形式と左右は仮設定" });
+    } else junction.kind = "joint";
+  }
+  delete state.turnouts;
+  delete state.nextTurnoutId;
+  state.version = 20;
+  return normalizeVersion20(state);
+}
+
+/** v20→v21。停車順は区間参照だけを保存する。 */
+function normalizeVersion20(raw: Record<string, any>): MapState {
+  const state = structuredClone(raw);
+  for (const route of Object.values<any>(state.routes ?? {})) {
+    for (const stop of route.stops ?? []) {
+      if (!stop.sectionId) {
+        const station = state.stations.find((s: any) => s.id === stop.stationId);
+        const section = station?.sections.find((s: any) => s.trackId === stop.trackId && (stop.distanceM === undefined || (s.startM <= stop.distanceM && stop.distanceM <= s.endM)));
+        if (!section) throw new Error("旧停車順の停車区間を特定できません");
+        stop.sectionId = section.id;
+      }
+      findSection(state as MapState, stop.sectionId);
+      delete stop.stationId;
+      delete stop.trackId;
+      delete stop.distanceM;
+    }
+    delete route.stationIds;
+  }
+  state.version = 21;
+  return normalizeVersion21(state);
 }
 
 function formatSec(totalSec: number): string {
@@ -1170,3 +1326,107 @@ function assertNextIdIsUnused(next: number, ids: Set<string>, prefix: string, la
 function isPoint(value: unknown): value is Point { return isRecord(value) && isFiniteNumber(value.x) && isFiniteNumber(value.y); }
 function isFiniteNumber(value: unknown): value is number { return typeof value === "number" && Number.isFinite(value); }
 function isRecord(value: unknown): value is Record<string, any> { return typeof value === "object" && value !== null && !Array.isArray(value); }
+
+
+/** v21→v22: each operation owns its stops (including times) and legs. */
+function normalizeVersion21(raw: Record<string, any>): MapState {
+  const state = structuredClone(raw);
+  const legacyRoutes = state.routes ?? {};
+  const used = new Set<string>();
+  const routeToOperation = new Map<string, string>();
+  const merge = (op: any, route: any) => {
+    const times = op.stopTimes ?? [];
+    const stopIds = new Set(route.stops.map((s: any) => s.id));
+    if (times.some((t: any) => !stopIds.has(t.routeStopId)) || new Set(times.map((t: any) => t.routeStopId)).size !== times.length) throw new Error("旧運行の停車時刻の参照が不正です");
+    const incomplete = times.length > 0 && times.length !== route.stops.length;
+    const stops = structuredClone(route.stops).map((stop: any, index: number) => {
+      const time = incomplete ? times.find((t: any) => t.routeStopId === stop.id) : times[index];
+      if (time && time.routeStopId !== stop.id) throw new Error("旧運行の停車時刻の順序が一致しません");
+      const { routeStopId, ...fields } = time ?? { dayOffset: 0 };
+      return { ...stop, ...fields, dwellSeconds: fields.arrivalTime || fields.departureTime ? undefined : stop.dwellSeconds, dayOffset: fields.dayOffset ?? 0 };
+    });
+    Object.assign(op, {
+      directionName: route.directionName ?? "下り", stops,
+      legs: structuredClone(route.legs), totalDistanceM: route.totalDistanceM,
+      lengthM: route.lengthM, status: route.status ?? "active",
+    });
+    delete op.routeId;
+    delete op.stopTimes;
+    if (incomplete) { op.requiresReview = true; op.status = "invalid"; }
+  };
+  for (const op of Object.values<any>(state.operations ?? {})) {
+    if (op.routeId) {
+      const route = legacyRoutes[op.routeId];
+      if (!route) throw new Error("旧運行の参照経路がありません");
+      used.add(op.routeId);
+      routeToOperation.set(op.routeId, routeToOperation.get(op.routeId) ?? op.id);
+      merge(op, route);
+    } else {
+      if (op.stopTimes?.length) throw new Error("経路のない旧運行に停車時刻があります");
+      merge(op, { stops: [], legs: [], status: "invalid" });
+    }
+  }
+  for (const [id, route] of Object.entries<any>(legacyRoutes)) {
+    if (used.has(id)) continue;
+    let operationId = id;
+    while (state.operations[operationId]) operationId = `op-${state.nextOperationId++}`;
+    const op = { id: operationId, name: route.name, calendar: { weekdays: [0,1,2,3,4,5,6] } };
+    merge(op, route);
+    state.operations[operationId] = op;
+    routeToOperation.set(id, operationId);
+  }
+  for (const train of state.operatingTrains ?? []) {
+    const exec = state.operationExecutions[train.operationExecutionId ?? train.trainRunId];
+    train.operationId = exec?.operationId ?? routeToOperation.get(train.routeId);
+    if (!train.operationId) throw new Error("旧走行列車の運行を特定できません");
+    delete train.routeId;
+  }
+  delete state.routes;
+  delete state.nextRouteId;
+  for (const id of Object.keys(state.operations)) {
+    const match = /^(?:op|route)-(\d+)$/.exec(id);
+    if (match) state.nextOperationId = Math.max(state.nextOperationId, Number(match[1]) + 1);
+  }
+  state.version = 22;
+  return normalizeVersion22(state);
+}
+
+
+/** v22→v23: route membership belongs to systems, operations have one system. */
+function normalizeVersion22(raw: Record<string, any>): MapState {
+  const state = structuredClone(raw);
+  for (const system of Object.values<any>(state.serviceSystems)) {
+    system.lineIds = [system.lineId];
+    delete system.lineId;
+    validateSystemLines(system.lineIds, state.lines);
+  }
+  for (const op of Object.values<any>(state.operations)) {
+    if (op.serviceSystemId !== undefined) throw new Error("旧運行に未知の所属形式があります");
+    op.serviceSystemId = importMembership(state as MapState, op.lineAssignments);
+    delete op.lineAssignments;
+  }
+  state.version = 23;
+  return normalizeVersion23(state);
+}
+
+/** v23→v24 adds optional operating formation/operation parts without duplicating plans. */
+function normalizeVersion23(raw: Record<string, any>): MapState {
+  const state = structuredClone(raw);
+  state.version = 24;
+  return normalizeVersion24(state);
+}
+
+function normalizeVersion24(raw: Record<string, any>): MapState {
+  const state=structuredClone(raw);
+  state.version=25;
+  if(state.yard?.formatVersion===2){
+    for(const cut of state.yard.cuts){
+      const formation=state.fleet.formations.find((f:any)=>f.id===cut.id);
+      if(!formation)throw new Error("旧操車車両列の編成がありません");
+      cut.vehicles=structuredClone(formation.vehicles);cut.name=formation.name;
+    }
+    state.yard.formatVersion=3;
+  }
+  validateMapState(state);
+  return state as MapState;
+}
